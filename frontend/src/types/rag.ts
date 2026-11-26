@@ -26,6 +26,7 @@ export interface Message {
   followups?: string[];
   isStreaming?: boolean;
   retrieval_ms?: number;
+  answer_ms?: number | null;
   total_ms?: number;
 }
 
@@ -36,6 +37,7 @@ export interface SearchLog {
   retrieved: number;
   scores: number[];
   retrieval_ms: number;
+  answer_ms?: number | null;
   total_ms?: number | null;
   answer?: string;
   sources?: SourceCitation[];

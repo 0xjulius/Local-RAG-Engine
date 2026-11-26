@@ -272,15 +272,15 @@ def generate_followups(
         "- Älä toista jo kysyttyä kysymystä tai aiemmin ehdotettuja jatkokysymyksiä.\n"
         "Palauta VAIN JSON-taulukko merkkijonoja, ei muuta tekstiä.\n\n"
         f"{avoid_block}"
-        f"KYSYMYS:\n{q_clean[:400]}\n\n"
-        f"VASTAUS:\n{a_clean[:1400]}\n\n"
-        f"LÄHDEKATKELMAT:\n{context_text[:1200]}"
+        f"KYSYMYS:\n{q_clean[:300]}\n\n"
+        f"VASTAUS:\n{a_clean[:700]}\n\n"
+        f"LÄHDEKATKELMAT:\n{context_text[:600]}"
     )
     try:
         followup_llm = build_llm(
             model_name=model_name,
             temperature=max(TEMPERATURE, 0.45),
-            timeout=120,
+            timeout=20,
         )
         raw = followup_llm.chat([ChatMessage(role="user", content=prompt)]).message.content or ""
         items = _parse_json_string_array(raw, n + 3)
@@ -658,6 +658,7 @@ async def query(q: Query):
         "retrieved": len(nodes),
         "scores": [s["score"] for s in sources],
         "retrieval_ms": retrieval_ms,
+        "answer_ms": None,
         "total_ms": None,
         "sources": sources,
         "answer": "",
@@ -687,6 +688,7 @@ async def query(q: Query):
         "sources": sources,
         "followups": [],
         "retrieval_ms": retrieval_ms,
+        "answer_ms": None,
         "total_ms": None,
     }
     conv["messages"] += [
@@ -704,6 +706,7 @@ async def query(q: Query):
         if log_entry["error"]:
             text += f"\n\n⚠️ *Virhe: LLM server error: {log_entry['error']}*"
         assistant_msg["text"] = text
+        assistant_msg["answer_ms"] = log_entry["answer_ms"]
         assistant_msg["total_ms"] = log_entry["total_ms"]
         conv["updated_at"] = time.time()
         save_state()
@@ -714,8 +717,11 @@ async def query(q: Query):
                 yield sse("sources", [])
                 msg = "No relevant documents found. Upload a document to this conversation first."
                 log_entry["answer"] = msg
+                now_ms = int((time.time() - t0) * 1000)
+                log_entry["answer_ms"] = now_ms
+                log_entry["total_ms"] = now_ms
                 yield sse("token", msg)
-                yield sse("done", {})
+                yield sse("done", {"retrieval_ms": retrieval_ms, "answer_ms": now_ms, "total_ms": now_ms})
             finally:
                 finalize()
         return StreamingResponse(empty(), media_type="text/event-stream")
@@ -745,6 +751,18 @@ async def query(q: Query):
                     log_entry["answer"] += tail
                     yield sse("token", tail)
 
+            answer_ms = int((time.time() - t0) * 1000)
+            log_entry["answer_ms"] = answer_ms
+            assistant_msg["answer_ms"] = answer_ms
+            yield sse(
+                "done",
+                {
+                    "retrieval_ms": retrieval_ms,
+                    "answer_ms": answer_ms,
+                    "total_ms": answer_ms,
+                },
+            )
+
             followups = await asyncio.to_thread(
                 generate_followups,
                 q.question,
@@ -759,7 +777,7 @@ async def query(q: Query):
                 yield sse("followups", followups)
 
             log_entry["total_ms"] = int((time.time() - t0) * 1000)
-            yield sse("done", {"retrieval_ms": retrieval_ms, "total_ms": log_entry["total_ms"]})
+            assistant_msg["total_ms"] = log_entry["total_ms"]
         except Exception as e:
             log_entry["error"] = str(e)
             yield sse("error", {"message": f"LLM server error: {e}"})

@@ -377,6 +377,7 @@ export function ChatView({
               const filteredExtraQuestions = EXTRA_GENERAL_QUESTIONS.filter(
                 (eq) => !followups.some((fq) => fq.toLowerCase() === eq.toLowerCase())
               );
+              const elapsedMs = msg.answer_ms ?? msg.total_ms;
 
               return (
                 <motion.div
@@ -431,8 +432,8 @@ export function ChatView({
                               )}
                             />
                             {msg.sources.length} lähdettä
-                            {msg.total_ms
-                              ? `, ${(msg.total_ms / 1000).toFixed(1).replace(".", ",")} s`
+                            {elapsedMs
+                              ? `, ${(elapsedMs / 1000).toFixed(1).replace(".", ",")} s`
                               : ""}
                           </button>
 
