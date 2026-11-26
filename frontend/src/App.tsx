@@ -104,6 +104,7 @@ export default function App() {
 
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>(loadSavedModel);
+  const [isSwitchingModel, setIsSwitchingModel] = useState(false);
 
   const [messages, setMessages] = useState<Message[]>([WELCOME_MESSAGE]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -135,11 +136,6 @@ export default function App() {
     persistConvId(id);
   };
 
-  const handleSelectModel = (model: string) => {
-    setSelectedModel(model);
-    saveModelToStorage(model);
-  };
-
   const fetchModels = async () => {
     try {
       const res = await fetch("/api/models");
@@ -157,6 +153,39 @@ export default function App() {
       });
     } catch (e) {
       console.error("Failed to fetch models:", e);
+    }
+  };
+
+  const handleSelectModel = async (model: string) => {
+    if (!model || isSwitchingModel || isGenerating) return;
+
+    const toastId = toast.loading(`Ladataan mallia ${model}...`);
+    setIsSwitchingModel(true);
+
+    try {
+      const res = await fetch("/api/models/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model, unload_existing: true }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+
+      setSelectedModel(model);
+      saveModelToStorage(model);
+      await Promise.all([fetchModels(), fetchHealth()]);
+      toast.success(`Malli vaihdettu: ${model}`, { id: toastId });
+    } catch (e: any) {
+      console.error("Failed to switch model:", e);
+      await fetchModels();
+      toast.error(`Mallin vaihto epäonnistui: ${e?.message || "tuntematon virhe"}`, {
+        id: toastId,
+      });
+    } finally {
+      setIsSwitchingModel(false);
     }
   };
 
@@ -438,7 +467,7 @@ export default function App() {
 
   const handleSendQuery = async (queryText?: string) => {
     const textToSend = (queryText ?? inputQuery).trim();
-    if (!textToSend || isGenerating) return;
+    if (!textToSend || isGenerating || isSwitchingModel) return;
 
     let cid: string;
     try {
@@ -597,7 +626,7 @@ export default function App() {
         grouped={grouped}
         convsCount={convs.length}
         activeConvId={activeConvId}
-        isGenerating={isGenerating}
+        isGenerating={isGenerating || isSwitchingModel}
         health={sidebarHealth}
         onNewConversation={startNewConversation}
         onSelectConversation={selectConversation}
@@ -646,14 +675,14 @@ export default function App() {
             readyDocs={readyDocs}
             suggestionList={suggestionList}
             isSuggesting={isSuggesting}
-            isGenerating={isGenerating}
+            isGenerating={isGenerating || isSwitchingModel}
             onSendQuery={handleSendQuery}
             onDropFiles={uploadFiles}
           >
             <Composer
               uploadingCount={uploadingCount}
               inputQuery={inputQuery}
-              isGenerating={isGenerating}
+              isGenerating={isGenerating || isSwitchingModel}
               models={availableModels}
               selectedModel={selectedModel}
               onSelectModel={handleSelectModel}
@@ -678,7 +707,7 @@ export default function App() {
         <RightSidebar
           documents={documents}
           uploadingCount={uploadingCount}
-          disabled={isGenerating}
+          disabled={isGenerating || isSwitchingModel}
           onUploadFiles={uploadFiles}
           onRequestDeleteDoc={setDeleteDocTarget}
         />

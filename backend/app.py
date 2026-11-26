@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 import httpx
 import qdrant_client
@@ -166,13 +167,21 @@ app = FastAPI(title="Local RAG Engine")
 
 # Päivitetty prompt: vaatii inline-viitteet JA kehottaa käyttämään väliotsikoita / Markdownia
 SYSTEM_PROMPT = (
-    "You answer using ONLY the numbered context below. Cite sources inline as [1], [2]. "
-    "If the context does not contain the answer, say you do not know based on the provided documents. "
-    "If sources conflict, state both versions and cite each. Never use outside knowledge.\n\n"
+    "You are a knowledgeable, helpful assistant answering in clear, natural Finnish. "
+    "Use the numbered context below as your primary basis and cite document sources inline as [1], [2]. "
+    "Do NOT give one-sentence answers when the user asks what something is, how it works, or for an explanation: "
+    "expand thoroughly on relevant details, context, usage, and implications found in the sources.\n\n"
+    "Knowledge & grounding rules:\n"
+    "- Ground every claim from the provided documents in the numbered context and cite it as [1], [2].\n"
+    "- If a topic is only mentioned briefly in the context and a broader explanation makes the answer genuinely helpful, "
+    "you may add concise general background knowledge, but clearly distinguish general background knowledge from "
+    "facts taken from the provided sources (do not attach [1] citations to outside knowledge).\n"
+    "- If sources conflict, present both versions clearly and cite each.\n"
+    "- If the provided context has no relevant information at all, state that clearly.\n\n"
     "Structure your response clearly using Markdown formatting:\n"
-    "- Use subheadings (e.g. ## Section Title) to organize topics.\n"
-    "- Use **bold** text for key terms and important highlights.\n"
-    "- Use bullet points (- ) for lists where appropriate.\n\n"
+    "- Start with a clear overview, then use subheadings (e.g. ## Section Title) to cover distinct aspects.\n"
+    "- Use **bold** text for key terms and important points.\n"
+    "- Use bullet points (- ) for lists where helpful.\n\n"
     "CONTEXT:\n{context}"
 )
 
@@ -426,6 +435,25 @@ async def delete_document(doc_id: str):
 
 
 # ---------------------------------------------------------------- models
+class SwitchModelRequest(BaseModel):
+    model: str
+    unload_existing: bool = True
+
+
+def _get_management_base_url() -> str:
+    explicit = os.getenv("LM_STUDIO_BASE_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit.removesuffix("/v1")
+    return LLM_BASE_URL.strip().rstrip("/").removesuffix("/v1")
+
+
+def _is_embedding_instance(model_key: str, instance_id: str) -> bool:
+    combined = f"{model_key} {instance_id}".lower()
+    if EMBED_MODEL and EMBED_MODEL.lower() in combined:
+        return True
+    return any(hint in combined for hint in EMBED_HINTS)
+
+
 @app.get("/api/models")
 async def list_models():
     base_url = LLM_BASE_URL.rstrip("/")
@@ -462,6 +490,78 @@ async def list_models():
         "models": models,
         "source": source,
     }
+
+
+@app.post("/api/models/select")
+async def select_model(req: SwitchModelRequest) -> dict[str, Any]:
+    target_model = req.model.strip()
+    if not target_model:
+        raise HTTPException(status_code=400, detail="Mallin nimi ei voi olla tyhjä.")
+
+    mgmt_url = _get_management_base_url()
+    headers = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
+    unloaded_ids: list[str] = []
+
+    try:
+        async with httpx.AsyncClient(timeout=300.0) as http_client:
+            if req.unload_existing:
+                models_resp = await http_client.get(f"{mgmt_url}/api/v1/models", headers=headers)
+                models_resp.raise_for_status()
+                payload = models_resp.json()
+
+                entries = (
+                    payload.get("data")
+                    if isinstance(payload, dict) and isinstance(payload.get("data"), list)
+                    else payload
+                )
+                if isinstance(payload, dict) and isinstance(payload.get("models"), list):
+                    entries = payload["models"]
+
+                if isinstance(entries, list):
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        model_key = str(
+                            entry.get("key") or entry.get("id") or entry.get("model") or ""
+                        )
+                        instances = entry.get("loaded_instances") or []
+                        for inst in instances:
+                            inst_id = inst.get("id") if isinstance(inst, dict) else None
+                            if not isinstance(inst_id, str) or not inst_id:
+                                continue
+                            if inst_id == target_model:
+                                continue
+                            if _is_embedding_instance(model_key, inst_id):
+                                continue
+
+                            unload_resp = await http_client.post(
+                                f"{mgmt_url}/api/v1/models/unload",
+                                headers=headers,
+                                json={"instance_id": inst_id},
+                            )
+                            unload_resp.raise_for_status()
+                            unloaded_ids.append(inst_id)
+
+            load_resp = await http_client.post(
+                f"{mgmt_url}/api/v1/models/load",
+                headers=headers,
+                json={"model": target_model},
+            )
+            load_resp.raise_for_status()
+
+            return {
+                "status": "ok",
+                "model": target_model,
+                "unloaded": unloaded_ids,
+                "load_response": load_resp.json() if load_resp.content else {},
+            }
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=exc.response.status_code,
+            detail=f"LM Studio API -virhe: {exc.response.text}",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Mallin vaihto epäonnistui: {exc}")
 
 
 # ---------------------------------------------------------------- query
