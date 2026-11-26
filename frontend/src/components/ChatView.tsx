@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowDown, ChevronRight, CornerDownRight, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUpRight, ChevronRight, CornerDownRight, Loader2, X } from "lucide-react";
 import type { DocumentItem, Message } from "../types/rag";
 import { cx, Markdown } from "./ui/Primitives";
 
@@ -16,6 +16,11 @@ interface ChatViewProps {
 }
 
 const BOTTOM_THRESHOLD = 120;
+const EASE_OUT: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
+function hasFilesDragged(e: React.DragEvent): boolean {
+  return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+}
 
 function getMessageFollowups(msg: Message, readyDocs: DocumentItem[]): string[] {
   if (msg.followups && msg.followups.length > 0) {
@@ -52,6 +57,7 @@ export function ChatView({
   } | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
+  const dragDepthRef = useRef(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const sourceCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -60,6 +66,22 @@ export function ChatView({
   const prevIsEmptyRef = useRef(messages.length === 0);
 
   const isEmpty = messages.length === 0;
+
+  const closeDropOverlay = () => {
+    dragDepthRef.current = 0;
+    setIsDragging(false);
+  };
+
+  useEffect(() => {
+    const onWindowDragEnd = () => closeDropOverlay();
+    const onWindowDrop = () => closeDropOverlay();
+    window.addEventListener("dragend", onWindowDragEnd);
+    window.addEventListener("drop", onWindowDrop);
+    return () => {
+      window.removeEventListener("dragend", onWindowDragEnd);
+      window.removeEventListener("drop", onWindowDrop);
+    };
+  }, []);
 
   const updateScrollState = () => {
     const el = scrollContainerRef.current;
@@ -103,7 +125,7 @@ export function ChatView({
       setHighlightedSource((prev) =>
         prev?.msgId === msgId && prev?.num === sourceNumber ? null : prev
       );
-    }, 2000);
+    }, 2200);
   };
 
   useEffect(() => {
@@ -120,7 +142,6 @@ export function ChatView({
     const addedNewMessage = messages.length > prevMsgCountRef.current;
     prevMsgCountRef.current = messages.length;
 
-    // Lukitse pohjaan vain kun käyttäjä on lähettänyt uuden viestin tai keskustelu alkoi alusta
     if (addedNewMessage) {
       const lastMsg = messages[messages.length - 1];
       if (lastMsg?.sender === "user" || messages.length === 1) {
@@ -143,29 +164,64 @@ export function ChatView({
 
   return (
     <div
-      className="relative flex min-h-0 flex-1 flex-col"
-      onDragOver={(e) => {
+      className="relative flex min-h-0 flex-1 flex-col bg-[#050507] text-zinc-100"
+      onDragEnter={(e) => {
+        if (!hasFilesDragged(e)) return;
         e.preventDefault();
+        dragDepthRef.current += 1;
         setIsDragging(true);
       }}
+      onDragOver={(e) => {
+        if (!hasFilesDragged(e)) return;
+        e.preventDefault();
+        if (!isDragging) setIsDragging(true);
+      }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setIsDragging(false);
+        if (!hasFilesDragged(e)) return;
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) {
+          setIsDragging(false);
+        }
       }}
       onDrop={(e) => {
         e.preventDefault();
-        setIsDragging(false);
-        onDropFiles(Array.from(e.dataTransfer.files));
+        const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
+        closeDropOverlay();
+        if (droppedFiles.length > 0) {
+          onDropFiles(droppedFiles);
+        }
       }}
     >
+      {/* Resend-tyylinen pehmeä valokiilto ylhäällä ja viistosti taustalla */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_75%_45%_at_50%_-5%,rgba(255,255,255,0.07),transparent_70%)]"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 opacity-60 bg-[linear-gradient(125deg,transparent_25%,rgba(255,255,255,0.025)_48%,transparent_72%)]"
+      />
+
       <AnimatePresence>
         {isDragging && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="pointer-events-none absolute inset-3 z-20 grid place-items-center rounded-2xl border border-dashed border-white/30 bg-black/80 text-sm text-white/80"
+            transition={{ duration: 0.5, ease: EASE_OUT }}
+            className="absolute inset-3 z-20 grid place-items-center rounded-2xl border border-dashed border-white/40 bg-[#050507]/95 text-sm font-medium text-white backdrop-blur-sm"
           >
-            Pudota PDF liitteeksi keskusteluun
+            <button
+              type="button"
+              onClick={closeDropOverlay}
+              aria-label="Sulje pudotusnäkymä"
+              title="Sulje"
+              className="absolute right-3 top-3 grid h-8 w-8 place-items-center rounded-lg border border-white/[0.15] bg-[#0d0f14] text-zinc-300 transition-colors hover:border-white/30 hover:bg-white/[0.1] hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <span>Pudota PDF liitteeksi keskusteluun</span>
           </motion.div>
         )}
       </AnimatePresence>
@@ -176,41 +232,82 @@ export function ChatView({
         onWheel={(e) => handleUserScrollIntent(e.deltaY)}
         onTouchStart={() => handleUserScrollIntent()}
         onTouchMove={() => handleUserScrollIntent()}
-        className="min-h-0 flex-1 overflow-y-auto [scrollbar-color:rgba(255,255,255,0.12)_transparent] [scrollbar-width:thin]"
+        className="relative min-h-0 flex-1 overflow-y-auto [scrollbar-color:rgba(255,255,255,0.18)_transparent] [scrollbar-width:thin]"
       >
         {isEmpty ? (
           <div className="mx-auto flex h-full max-w-2xl flex-col justify-center px-6 pb-24">
-            <h1 className="text-[28px] font-semibold leading-tight tracking-tight">
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.34, ease: EASE_OUT }}
+              className="mb-4 inline-flex w-fit items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.04] px-3 py-1 text-[11px] font-medium tracking-wide text-zinc-200"
+            >
+              <span>RAG Workspace</span>
+              <ArrowUpRight className="h-3 w-3 text-zinc-400" />
+            </motion.div>
+
+            <motion.h1
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.42, delay: 0.06, ease: EASE_OUT }}
+              className="font-display text-[42px] font-normal leading-[1.08] tracking-[-0.015em] text-white sm:text-[48px]"
+            >
               Mitä haluat tietää dokumenteistasi?
-            </h1>
-            <p className="mt-2 text-sm leading-6 text-white/50">
+            </motion.h1>
+
+            <motion.p
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4, delay: 0.12, ease: EASE_OUT }}
+              className="mt-3 max-w-xl text-sm leading-6 text-zinc-400"
+            >
               {readyDocs.length
                 ? `${readyDocs.length} liitettä mukana keskustelussa. Kysy mitä tahansa tai valitse ehdotus.`
                 : "Liitä PDF klipsistä, pudota se tähän tai hallinnoi liitteitä oikeasta palkista."}
-            </p>
+            </motion.p>
+
             {(suggestionList.length > 0 || isSuggesting) && (
-              <div className="mt-8 divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/10">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.42, delay: 0.18, ease: EASE_OUT }}
+                className="mt-8 divide-y divide-white/[0.08] overflow-hidden rounded-xl border border-white/[0.13] bg-[#0d0f14]/95 shadow-[0_20px_50px_-20px_rgba(0,0,0,0.95)]"
+              >
                 {suggestionList.map((q, i) => (
-                  <button
-                    key={i}
+                  <motion.button
+                    key={q}
+                    type="button"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: 0.28,
+                      delay: 0.22 + i * 0.05,
+                      ease: EASE_OUT,
+                    }}
                     onClick={() => onSendQuery(q)}
                     disabled={isGenerating}
-                    className="block w-full px-4 py-3 text-left text-[13px] text-white/70 transition-colors hover:bg-white/[0.04] hover:text-white disabled:opacity-50"
+                    className="group flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-[13.5px] text-zinc-200 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-50 sm:text-sm"
                   >
-                    {q}
-                  </button>
+                    <span>{q}</span>
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-hover:translate-x-0.5 group-hover:text-white" />
+                  </motion.button>
                 ))}
                 {isSuggesting && (
-                  <div className="flex items-center gap-2 px-4 py-3 text-[13px] text-white/35">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.25 }}
+                    className="flex items-center gap-2 px-4 py-3.5 text-[13.5px] text-zinc-400 sm:text-sm"
+                  >
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-300" />
                     Luodaan ehdotuksia
-                  </div>
+                  </motion.div>
                 )}
-              </div>
+              </motion.div>
             )}
           </div>
         ) : (
-          <div className="mx-auto max-w-3xl space-y-8 px-6 pb-10 pt-4">
+          <div className="mx-auto max-w-3xl space-y-8 px-6 pb-10 pt-5">
             {messages.map((msg) => {
               const followups =
                 msg.sender === "assistant" && !msg.isStreaming && msg.text
@@ -218,12 +315,15 @@ export function ChatView({
                   : [];
 
               return (
-                <div
+                <motion.div
                   key={msg.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.26, ease: EASE_OUT }}
                   className={cx("flex", msg.sender === "user" && "justify-end")}
                 >
                   {msg.sender === "user" ? (
-                    <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-white/[0.07] px-4 py-2.5 text-[15px] leading-6 text-white">
+                    <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl border border-white/[0.16] bg-[#14171f] px-4 py-2.5 text-[15px] leading-6 text-white shadow-[0_8px_24px_-12px_rgba(0,0,0,0.9)]">
                       {msg.text}
                     </div>
                   ) : (
@@ -239,8 +339,8 @@ export function ChatView({
                           {[0, 1, 2].map((i) => (
                             <motion.span
                               key={i}
-                              className="h-1.5 w-1.5 rounded-full bg-white/50"
-                              animate={{ opacity: [0.2, 1, 0.2] }}
+                              className="h-1.5 w-1.5 rounded-full bg-zinc-300"
+                              animate={{ opacity: [0.25, 1, 0.25] }}
                               transition={{
                                 duration: 1.2,
                                 repeat: Infinity,
@@ -252,17 +352,18 @@ export function ChatView({
                       ) : null}
 
                       {msg.sources && msg.sources.length > 0 && (
-                        <div className="mt-3">
+                        <div className="mt-3.5">
                           <button
+                            type="button"
                             onClick={() =>
                               setExpandedSources((p) => ({ ...p, [msg.id]: !p[msg.id] }))
                             }
-                            className="flex items-center gap-1.5 text-xs text-white/45 transition-colors hover:text-white/80"
+                            className="flex items-center gap-1.5 rounded-md py-0.5 text-[13px] font-medium text-zinc-400 transition-colors hover:text-white"
                           >
                             <ChevronRight
                               className={cx(
                                 "h-3.5 w-3.5 transition-transform",
-                                expandedSources[msg.id] && "rotate-90"
+                                expandedSources[msg.id] && "rotate-90 text-white"
                               )}
                             />
                             {msg.sources.length} lähdettä
@@ -270,13 +371,14 @@ export function ChatView({
                               ? `, ${(msg.total_ms / 1000).toFixed(1).replace(".", ",")} s`
                               : ""}
                           </button>
+
                           <AnimatePresence initial={false}>
                             {expandedSources[msg.id] && (
                               <motion.div
                                 initial={{ height: 0, opacity: 0 }}
                                 animate={{ height: "auto", opacity: 1 }}
                                 exit={{ height: 0, opacity: 0 }}
-                                transition={{ duration: 0.18 }}
+                                transition={{ duration: 0.2, ease: EASE_OUT }}
                                 className="overflow-hidden"
                               >
                                 <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
@@ -292,32 +394,39 @@ export function ChatView({
                                           sourceCardRefs.current[`${msg.id}-${src.n}`] = el;
                                         }}
                                         className={cx(
-                                          "rounded-xl border p-3 text-xs transition-colors duration-300",
+                                          "rounded-xl border p-3 text-xs transition-all duration-300",
                                           isHighlighted
-                                            ? "border-white/35 bg-white/[0.08]"
-                                            : "border-white/10"
+                                            ? "border-white/50 bg-white/[0.1] shadow-[0_0_0_1px_rgba(255,255,255,0.22)]"
+                                            : "border-white/[0.12] bg-[#0d0f14] hover:border-white/[0.22]"
                                         )}
                                       >
                                         <div className="flex items-center gap-2">
-                                          <span className="grid h-4 w-4 shrink-0 place-items-center rounded bg-white/10 text-[10px] font-medium text-white">
+                                          <span
+                                            className={cx(
+                                              "grid h-4 w-4 shrink-0 place-items-center rounded text-[10px] font-semibold transition-colors",
+                                              isHighlighted
+                                                ? "bg-white text-black"
+                                                : "bg-white/[0.12] text-white"
+                                            )}
+                                          >
                                             {src.n}
                                           </span>
                                           <span
-                                            className="truncate font-medium text-white/85"
+                                            className="truncate font-medium text-white"
                                             title={src.source}
                                           >
                                             {src.source}
                                           </span>
                                           {src.page && (
-                                            <span className="shrink-0 text-white/40">
+                                            <span className="shrink-0 text-zinc-500">
                                               s. {src.page}
                                             </span>
                                           )}
-                                          <span className="ml-auto shrink-0 tabular-nums text-white/40">
+                                          <span className="ml-auto shrink-0 tabular-nums text-zinc-400">
                                             {(src.score * 100).toFixed(0)} %
                                           </span>
                                         </div>
-                                        <p className="mt-2 line-clamp-3 leading-5 text-white/45">
+                                        <p className="mt-2 line-clamp-3 leading-5 text-zinc-400">
                                           {src.snippet}
                                         </p>
                                       </div>
@@ -331,23 +440,29 @@ export function ChatView({
                       )}
 
                       {followups.length > 0 && (
-                        <div className="mt-4 flex flex-wrap gap-2">
+                        <motion.div
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.28, delay: 0.06, ease: EASE_OUT }}
+                          className="mt-4 flex flex-wrap gap-2"
+                        >
                           {followups.map((q, idx) => (
                             <button
                               key={idx}
+                              type="button"
                               onClick={() => onSendQuery(q)}
                               disabled={isGenerating}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-1.5 text-left text-xs text-white/75 transition-colors hover:border-white/20 hover:bg-white/[0.07] hover:text-white disabled:opacity-40"
+                              className="inline-flex items-center gap-2 rounded-lg border border-white/[0.13] bg-[#0d0f14] px-3.5 py-2 text-left text-[13.5px] leading-5 text-zinc-200 transition-colors hover:border-white/[0.26] hover:bg-white/[0.08] hover:text-white disabled:opacity-40 sm:text-sm"
                             >
-                              <CornerDownRight className="h-3 w-3 shrink-0 text-white/40" />
+                              <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
                               <span>{q}</span>
                             </button>
                           ))}
-                        </div>
+                        </motion.div>
                       )}
                     </div>
                   )}
-                </div>
+                </motion.div>
               );
             })}
             <div ref={chatBottomRef} />
@@ -362,11 +477,11 @@ export function ChatView({
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
-              transition={{ duration: 0.15 }}
+              transition={{ duration: 0.16, ease: EASE_OUT }}
               aria-label="Vieritä alas"
-              className="sticky bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/15 bg-[#0e0e0e]/95 px-3 py-1.5 text-xs font-medium text-white/85 shadow-lg backdrop-blur transition-colors hover:border-white/25 hover:bg-[#161616] hover:text-white"
+              className="sticky bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/[0.18] bg-[#11141c]/95 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur transition-colors hover:border-white/35 hover:bg-[#191d28]"
             >
-              <ArrowDown className="h-3.5 w-3.5" />
+              <ArrowDown className="h-3.5 w-3.5 text-zinc-200" />
               <span>Vieritä alas</span>
             </motion.button>
           )}

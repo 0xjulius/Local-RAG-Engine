@@ -38,6 +38,8 @@ interface SidebarProps {
   onRefreshHealth: () => void;
 }
 
+const EASE_OUT: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
 export function Sidebar({
   open,
   collapsed,
@@ -107,27 +109,34 @@ export function Sidebar({
       <div
         key={c.id}
         className={cx(
-          "group relative flex items-center rounded-lg transition-colors",
-          active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
+          "group relative flex items-center rounded-xl border transition-colors",
+          active
+            ? "border-white/[0.24] bg-white/[0.09] shadow-[inset_2px_0_0_0_rgba(255,255,255,0.9)]"
+            : "border-transparent hover:border-white/[0.1] hover:bg-white/[0.04]"
         )}
       >
         <button
+          type="button"
           onClick={() => onSelectConversation(c.id)}
           disabled={isGenerating}
           title={c.title}
-          className="min-w-0 flex-1 truncate px-2.5 py-2 text-left text-[13px] text-white/75 outline-none focus-visible:text-white disabled:opacity-60 group-hover:text-white aria-[current=true]:text-white"
+          className={cx(
+            "min-w-0 flex-1 truncate px-2.5 py-2 text-left text-[13px] outline-none transition-colors focus-visible:text-white disabled:opacity-60",
+            active ? "font-medium text-white" : "text-zinc-300/90 group-hover:text-white"
+          )}
           aria-current={active}
         >
           {c.title}
         </button>
         {c.pinned && (
-          <Pin className="mr-2 h-3 w-3 shrink-0 text-white/30 group-hover:hidden group-has-[[data-state=open]]:hidden" />
+          <Pin className="mr-2 h-3 w-3 shrink-0 text-zinc-400 group-hover:hidden group-has-[[data-state=open]]:hidden" />
         )}
         <Menu.Root>
           <Menu.Trigger asChild>
             <button
+              type="button"
               aria-label="Keskustelun toiminnot"
-              className="mr-1 hidden h-6 w-6 shrink-0 items-center justify-center rounded-md text-white/50 outline-none hover:bg-white/10 hover:text-white focus-visible:flex group-hover:flex data-[state=open]:flex data-[state=open]:bg-white/10"
+              className="mr-1 hidden h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 outline-none hover:bg-white/10 hover:text-white focus-visible:flex group-hover:flex data-[state=open]:flex data-[state=open]:bg-white/10 data-[state=open]:text-white"
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
@@ -136,25 +145,38 @@ export function Sidebar({
             <Menu.Content
               align="start"
               sideOffset={6}
-              className="z-50 w-44 rounded-xl border border-white/10 bg-[#0a0a0a] p-1 shadow-[0_16px_48px_-8px_rgba(0,0,0,0.9)]"
+              className="z-50 w-44 rounded-xl border border-white/[0.15] bg-[#0e1016] p-1 text-zinc-100 shadow-[0_18px_48px_-10px_rgba(0,0,0,0.95)]"
             >
               <Menu.Item
-                className={menuItem}
+                className={cx(
+                  menuItem,
+                  "text-zinc-200 data-[highlighted]:bg-white/[0.08] data-[highlighted]:text-white"
+                )}
                 onSelect={() => onPatchConversation(c.id, { pinned: !c.pinned })}
               >
-                {c.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                {c.pinned ? (
+                  <PinOff className="h-3.5 w-3.5 text-zinc-300" />
+                ) : (
+                  <Pin className="h-3.5 w-3.5 text-zinc-300" />
+                )}
                 {c.pinned ? "Poista kiinnitys" : "Kiinnitä"}
               </Menu.Item>
               <Menu.Item
-                className={menuItem}
+                className={cx(
+                  menuItem,
+                  "text-zinc-200 data-[highlighted]:bg-white/[0.08] data-[highlighted]:text-white"
+                )}
                 onSelect={() => onRequestRename(c)}
               >
-                <Pencil className="h-3.5 w-3.5" />
+                <Pencil className="h-3.5 w-3.5 text-zinc-300" />
                 Nimeä uudelleen
               </Menu.Item>
-              <Menu.Separator className="my-1 h-px bg-white/10" />
+              <Menu.Separator className="my-1 h-px bg-white/[0.1]" />
               <Menu.Item
-                className={cx(menuItem, "text-rose-400 data-[highlighted]:text-rose-300")}
+                className={cx(
+                  menuItem,
+                  "text-rose-300 data-[highlighted]:bg-rose-500/20 data-[highlighted]:text-rose-200"
+                )}
                 onSelect={() => onRequestDelete(c)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -167,7 +189,8 @@ export function Sidebar({
     );
   };
 
-  const sectionLabel = "px-2.5 pb-1.5 pt-4 text-xs font-medium text-white/35";
+  const sectionLabel =
+    "px-2.5 pb-1.5 pt-4 text-[11px] font-semibold uppercase tracking-wider text-zinc-500";
 
   return (
     <>
@@ -177,8 +200,8 @@ export function Sidebar({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            className="fixed inset-0 z-30 bg-black/60 md:hidden"
+            transition={{ duration: 0.16, ease: EASE_OUT }}
+            className="fixed inset-0 z-30 bg-black/75 backdrop-blur-[2px] md:hidden"
             onClick={onClose}
           />
         )}
@@ -191,18 +214,24 @@ export function Sidebar({
             initial={{ x: -24, opacity: 0 }}
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: -24, opacity: 0 }}
-            transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
+            transition={{ duration: 0.24, ease: EASE_OUT }}
             className={cx(
-              "fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-white/[0.08] bg-[#050505] md:static",
+              "relative fixed inset-y-0 left-0 z-40 flex w-72 flex-col overflow-hidden border-r border-white/[0.11] bg-[#06070a] text-zinc-100 md:static",
               open ? "translate-x-0" : "-translate-x-full md:translate-x-0"
             )}
           >
-            <div className="flex items-center justify-between gap-2 px-4 pb-3 pt-4">
+            {/* Hienovarainen satiininen valokiilto ylhäällä */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-[radial-gradient(ellipse_85%_65%_at_35%_0%,rgba(255,255,255,0.055),transparent_75%)]"
+            />
+
+            <div className="relative flex items-center justify-between gap-2 px-4 pb-3 pt-4">
               <div className="flex min-w-0 items-center gap-2.5">
-                <div className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-white/15 bg-white/[0.04] text-[13px] font-bold">
+                <div className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-white/[0.2] bg-white text-[13px] font-bold text-black shadow-sm">
                   R
                 </div>
-                <span className="truncate text-sm font-semibold tracking-tight">
+                <span className="truncate text-sm font-semibold tracking-tight text-white">
                   RAG Engine
                 </span>
               </div>
@@ -214,8 +243,8 @@ export function Sidebar({
                   aria-label="Hae keskusteluista"
                   title="Hae keskusteluista"
                   className={cx(
-                    "grid h-7 w-7 shrink-0 place-items-center rounded-lg text-white/55 transition-colors hover:bg-white/[0.08] hover:text-white",
-                    searchOpen && "bg-white/[0.08] text-white"
+                    "grid h-7 w-7 shrink-0 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-white",
+                    searchOpen && "border border-white/[0.22] bg-white/[0.1] text-white"
                   )}
                 >
                   <Search className="h-4 w-4" />
@@ -226,7 +255,7 @@ export function Sidebar({
                   onClick={onToggleCollapse}
                   aria-label="Piilota sivupalkki"
                   title="Piilota sivupalkki"
-                  className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-white/55 transition-colors hover:bg-white/[0.08] hover:text-white"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-white"
                 >
                   <PanelLeftClose className="h-4 w-4" />
                 </button>
@@ -240,12 +269,12 @@ export function Sidebar({
                   initial={{ height: 0, opacity: 0, y: -4 }}
                   animate={{ height: "auto", opacity: 1, y: 0 }}
                   exit={{ height: 0, opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
-                  className="overflow-hidden px-3"
+                  transition={{ duration: 0.18, ease: EASE_OUT }}
+                  className="relative overflow-hidden px-3"
                 >
                   <div className="pb-2.5">
-                    <div className="flex h-9 items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 focus-within:border-white/25">
-                      <Search className="h-3.5 w-3.5 shrink-0 text-white/40" />
+                    <div className="flex h-9 items-center gap-2 rounded-xl border border-white/[0.13] bg-[#0d0f14] px-2.5 transition-colors focus-within:border-white/[0.3]">
+                      <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
                       <input
                         ref={searchInputRef}
                         type="text"
@@ -258,14 +287,14 @@ export function Sidebar({
                           }
                         }}
                         placeholder="Hae keskusteluja tai liitteitä..."
-                        className="min-w-0 flex-1 bg-transparent text-[13px] text-white outline-none placeholder:text-white/30"
+                        className="min-w-0 flex-1 bg-transparent text-[13px] text-white outline-none placeholder:text-zinc-500"
                       />
                       {searchQuery && (
                         <button
                           type="button"
                           onClick={() => setSearchQuery("")}
                           aria-label="Tyhjennä haku"
-                          className="grid h-5 w-5 shrink-0 place-items-center rounded text-white/40 hover:bg-white/10 hover:text-white"
+                          className="grid h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 hover:bg-white/10 hover:text-white"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -276,43 +305,62 @@ export function Sidebar({
               )}
             </AnimatePresence>
 
-            <div className="px-3">
+            <div className="relative px-3">
               <Btn
                 onClick={onNewConversation}
                 disabled={isGenerating}
-                className="w-full justify-start"
+                className="w-full justify-start border-white/[0.14] bg-[#0d0f14] text-white hover:border-white/[0.28] hover:bg-white/[0.08]"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-4 w-4 text-zinc-200" />
                 Uusi keskustelu
               </Btn>
             </div>
 
-            <nav className="mt-1 flex-1 overflow-y-auto px-3 pb-3 [scrollbar-color:rgba(255,255,255,0.12)_transparent] [scrollbar-width:thin]">
+            <nav className="relative mt-1 flex-1 overflow-y-auto px-3 pb-3 [scrollbar-color:rgba(255,255,255,0.16)_transparent] [scrollbar-width:thin]">
               {convsCount === 0 && (
-                <p className="px-2.5 pt-6 text-[13px] leading-5 text-white/35">
+                <motion.p
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.25, ease: EASE_OUT }}
+                  className="px-2.5 pt-6 text-[13px] leading-5 text-zinc-500"
+                >
                   Keskustelut näkyvät tässä, kun lähetät ensimmäisen kysymyksesi.
-                </p>
+                </motion.p>
               )}
               {convsCount > 0 && filteredTotal === 0 && (
-                <p className="px-2.5 pt-6 text-[13px] leading-5 text-white/35">
+                <motion.p
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.25, ease: EASE_OUT }}
+                  className="px-2.5 pt-6 text-[13px] leading-5 text-zinc-500"
+                >
                   Hakusanalla ei löytynyt keskusteluja.
-                </p>
+                </motion.p>
               )}
               {filteredPinned.length > 0 && (
-                <>
+                <motion.div
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.24, ease: EASE_OUT }}
+                >
                   <p className={sectionLabel}>Kiinnitetyt</p>
                   <div className="space-y-0.5">{filteredPinned.map(renderConv)}</div>
-                </>
+                </motion.div>
               )}
-              {filteredGrouped.map((g) => (
-                <div key={g.label}>
+              {filteredGrouped.map((g, gIdx) => (
+                <motion.div
+                  key={g.label}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.24, delay: gIdx * 0.04, ease: EASE_OUT }}
+                >
                   <p className={sectionLabel}>{g.label}</p>
                   <div className="space-y-0.5">{g.items.map(renderConv)}</div>
-                </div>
+                </motion.div>
               ))}
             </nav>
 
-            <div className="border-t border-white/[0.08] p-3">
+            <div className="relative border-t border-white/[0.11] bg-[#050507] p-3">
               <button
                 type="button"
                 onClick={() => {
@@ -320,16 +368,16 @@ export function Sidebar({
                   onClose();
                 }}
                 className={cx(
-                  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors",
+                  "flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-[13px] transition-colors",
                   view === "admin"
-                    ? "bg-white/[0.08] text-white"
-                    : "text-white/60 hover:bg-white/[0.04] hover:text-white"
+                    ? "border-white/[0.24] bg-white/[0.09] font-medium text-white"
+                    : "border-transparent text-zinc-300 hover:border-white/[0.1] hover:bg-white/[0.04] hover:text-white"
                 )}
               >
                 {view === "admin" ? (
-                  <MessageSquare className="h-4 w-4" />
+                  <MessageSquare className="h-4 w-4 text-white" />
                 ) : (
-                  <Activity className="h-4 w-4" />
+                  <Activity className="h-4 w-4 text-zinc-400" />
                 )}
                 {view === "admin" ? "Takaisin keskusteluun" : "Hakulokit"}
               </button>
@@ -337,12 +385,14 @@ export function Sidebar({
                 type="button"
                 onClick={onRefreshHealth}
                 title="Päivitä tila"
-                className="mt-1 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-white/40 hover:text-white/70"
+                className="mt-1 flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-300"
               >
                 <span
                   className={cx(
-                    "h-1.5 w-1.5 rounded-full",
-                    health ? "bg-emerald-400" : "bg-white/25"
+                    "h-2 w-2 shrink-0 rounded-full",
+                    health
+                      ? "bg-white shadow-[0_0_8px_rgba(255,255,255,0.55)]"
+                      : "bg-zinc-700"
                   )}
                 />
                 <span className="truncate">

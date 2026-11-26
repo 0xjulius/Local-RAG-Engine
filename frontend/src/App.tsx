@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { Toaster, toast } from "sonner";
 import "@fontsource-variable/inter";
+import "@fontsource/instrument-serif";
+import "@fontsource-variable/jetbrains-mono";
 import { PanelLeft, PanelLeftOpen } from "lucide-react";
 import type {
   ConversationSummary,
@@ -414,7 +416,7 @@ export default function App() {
 
   return (
     <div
-      className="flex h-screen w-screen overflow-hidden bg-black text-white antialiased selection:bg-white/20"
+      className="flex h-screen w-screen overflow-hidden bg-[#050507] text-zinc-100 antialiased selection:bg-white/20 selection:text-white"
       style={{ fontFamily: "'Inter Variable', Inter, system-ui, sans-serif" }}
     >
       <Toaster
@@ -422,9 +424,9 @@ export default function App() {
         position="bottom-right"
         toastOptions={{
           style: {
-            background: "#0a0a0a",
-            border: "1px solid rgba(255,255,255,0.1)",
-            color: "#fff",
+            background: "#0d0f14",
+            border: "1px solid rgba(255,255,255,0.14)",
+            color: "#f4f4f5",
             fontSize: 13,
           },
         }}
@@ -454,12 +456,17 @@ export default function App() {
         onRefreshHealth={fetchHealth}
       />
 
-      <main className="relative flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-3 px-4">
+      <main className="relative flex min-w-0 flex-1 flex-col bg-[#050507]">
+        <header className="relative flex h-12 shrink-0 items-center gap-3 border-b border-white/[0.08] bg-[#06070a]/90 px-4">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-full bg-[radial-gradient(ellipse_65%_100%_at_50%_0%,rgba(255,255,255,0.045),transparent_75%)]"
+          />
           <button
+            type="button"
             onClick={() => setSidebarOpen(true)}
             aria-label="Avaa valikko"
-            className="grid h-8 w-8 place-items-center rounded-lg text-white/60 hover:bg-white/[0.06] hover:text-white md:hidden"
+            className="relative grid h-8 w-8 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-white md:hidden"
           >
             <PanelLeft className="h-4 w-4" />
           </button>
@@ -469,12 +476,12 @@ export default function App() {
               onClick={() => setSidebarCollapsed(false)}
               aria-label="Näytä sivupalkki"
               title="Näytä sivupalkki"
-              className="grid h-8 w-8 place-items-center rounded-lg text-white/60 hover:bg-white/[0.06] hover:text-white"
+              className="relative grid h-8 w-8 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-white"
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
-          <p className="truncate text-[13px] font-medium text-white/60">
+          <p className="relative truncate text-[13px] font-medium text-zinc-300">
             {view === "admin" ? "Hakulokit" : activeTitle || ""}
           </p>
         </header>

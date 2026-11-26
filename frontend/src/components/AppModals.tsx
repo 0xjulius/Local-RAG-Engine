@@ -1,3 +1,4 @@
+import { Loader2 } from "lucide-react";
 import type { ConversationSummary, DocumentItem, SearchLog } from "../types/rag";
 import { Btn, Markdown, Modal } from "./ui/Primitives";
 
@@ -52,7 +53,10 @@ export function AppModals({
             onConfirmRename();
           }}
         >
-          <label htmlFor="rename" className="mb-1.5 block text-xs font-medium text-white/50">
+          <label
+            htmlFor="rename"
+            className="mb-1.5 block text-xs font-medium text-zinc-400"
+          >
             Nimi
           </label>
           <input
@@ -62,7 +66,7 @@ export function AppModals({
             onChange={(e) => onChangeRenameValue(e.target.value)}
             onFocus={(e) => e.currentTarget.select()}
             maxLength={120}
-            className="h-10 w-full rounded-lg border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none transition-colors placeholder:text-white/30 focus:border-white/30"
+            className="h-10 w-full rounded-lg border border-white/[0.13] bg-[#090b10] px-3 text-sm text-white outline-none transition-colors placeholder:text-zinc-500 focus:border-white/30"
           />
           <div className="mt-5 flex justify-end gap-2">
             <Btn type="button" onClick={onCloseRename}>
@@ -116,42 +120,61 @@ export function AppModals({
         }
         wide
       >
-        {selectedLog && (
-          <>
-            <div className="rounded-xl border border-white/10 p-4">
-              {selectedLog.answer ? (
-                <Markdown>{selectedLog.answer}</Markdown>
-              ) : (
-                <p className="text-sm text-white/40">
-                  Vastausta ei tallennettu, kysely oli kesken tai epäonnistui.
-                </p>
-              )}
-              {selectedLog.error && (
-                <p className="mt-2 text-xs text-rose-400">{selectedLog.error}</p>
-              )}
-            </div>
-            {selectedLog.sources && selectedLog.sources.length > 0 && (
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                {selectedLog.sources.map((src) => (
-                  <div key={src.n} className="rounded-xl border border-white/10 p-3 text-xs">
-                    <p className="font-medium text-white/85">
-                      [{src.n}] {src.source}, s. {src.page ?? "?"}
-                      <span className="ml-2 tabular-nums text-white/40">
-                        {(src.score * 100).toFixed(1)} %
-                      </span>
-                    </p>
-                    <p className="mt-1.5 leading-5 text-white/45">{src.snippet}</p>
-                  </div>
-                ))}
+        {isLogDetailLoading && !selectedLog ? (
+          <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.12] bg-[#090b10] p-4 text-sm text-zinc-400">
+            <Loader2 className="h-4 w-4 animate-spin text-zinc-200" />
+            <span>Ladataan hakulokin tietoja...</span>
+          </div>
+        ) : (
+          selectedLog && (
+            <>
+              <div className="rounded-xl border border-white/[0.12] bg-[#090b10] p-4">
+                {selectedLog.answer ? (
+                  <Markdown>{selectedLog.answer}</Markdown>
+                ) : (
+                  <p className="text-sm text-zinc-400">
+                    Vastausta ei tallennettu, kysely oli kesken tai epäonnistui.
+                  </p>
+                )}
+                {selectedLog.error && (
+                  <p className="mt-2 text-xs text-rose-400">{selectedLog.error}</p>
+                )}
               </div>
-            )}
-            <div className="mt-5 flex justify-end gap-2">
-              <Btn onClick={onCloseLog}>Sulje</Btn>
-              <Btn variant="primary" onClick={() => onOpenLogConversation(selectedLog)}>
-                Avaa keskustelu
-              </Btn>
-            </div>
-          </>
+
+              {selectedLog.sources && selectedLog.sources.length > 0 && (
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  {selectedLog.sources.map((src) => (
+                    <div
+                      key={src.n}
+                      className="rounded-xl border border-white/[0.12] bg-[#090b10] p-3 text-xs transition-colors hover:border-white/[0.2]"
+                    >
+                      <div className="flex items-center gap-2 font-medium text-white">
+                        <span className="grid h-4 w-4 shrink-0 place-items-center rounded bg-white/[0.12] text-[10px] font-semibold text-white">
+                          {src.n}
+                        </span>
+                        <span className="truncate">
+                          {src.source}, s. {src.page ?? "?"}
+                        </span>
+                        <span className="ml-auto shrink-0 tabular-nums text-zinc-400">
+                          {(src.score * 100).toFixed(1)} %
+                        </span>
+                      </div>
+                      <p className="mt-1.5 line-clamp-3 leading-5 text-zinc-400">
+                        {src.snippet}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="mt-5 flex justify-end gap-2">
+                <Btn onClick={onCloseLog}>Sulje</Btn>
+                <Btn variant="primary" onClick={() => onOpenLogConversation(selectedLog)}>
+                  Avaa keskustelu
+                </Btn>
+              </div>
+            </>
+          )
         )}
       </Modal>
     </>
