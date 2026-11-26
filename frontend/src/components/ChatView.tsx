@@ -26,9 +26,12 @@ interface ChatViewProps {
 
 interface PreviewImageState {
   msgId: string;
+  sourceNum?: number;
   url: string;
   title: string;
   page?: string | number;
+  score?: number;
+  snippet?: string;
 }
 
 interface MarkdownSection {
@@ -304,9 +307,12 @@ function getLightboxImagesForMessage(
     seen.add(src.image_url);
     items.push({
       msgId: msg.id,
+      sourceNum: src.n,
       url: src.image_url,
       title: src.source,
       page: src.page,
+      score: src.score,
+      snippet: src.snippet,
     });
   }
   return items;
@@ -322,6 +328,20 @@ function extractSignificantKeywords(text: string): string[] {
         .filter((w) => w.length >= 3),
     ),
   );
+}
+
+function hasMeaningfulKeywordMatch(
+  src: SourceCitation,
+  contextKeywords: string[],
+): boolean {
+  const kws = contextKeywords.filter((k) => k.length >= 4);
+  if (kws.length === 0) return true;
+
+  const snippet = (src.snippet || "").toLowerCase();
+  const sourceTitle = (src.source || "").toLowerCase();
+  const haystack = `${snippet} ${sourceTitle}`;
+
+  return kws.some((kw) => haystack.includes(kw));
 }
 
 function scoreSourceForKeywords(
@@ -397,6 +417,9 @@ function distributeSourcesAcrossSections(
       const headingKws = extractSignificantKeywords(sec.heading || "");
       const bodyKws = sectionKeywords[secIdx];
       const targetKws = headingKws.length > 0 ? headingKws : bodyKws;
+      const allSecKws = Array.from(new Set([...headingKws, ...bodyKws]));
+      if (!hasMeaningfulKeywordMatch(src, allSecKws)) return;
+
       const otherKws = sections
         .filter((_, idx) => idx !== secIdx)
         .flatMap((s) =>
@@ -455,6 +478,8 @@ function assignSourcesToCaseItems(
       if (usedUrls.has(src.image_url) || claimedInPass.has(src.image_url)) {
         continue;
       }
+
+      if (!hasMeaningfulKeywordMatch(src, allKws)) continue;
 
       const s = scoreSourceForKeywords(src, allKws, otherItemKws);
       if (s > bestScore) {
@@ -865,9 +890,16 @@ export function ChatView({
 
               const answerUsedImageUrls = new Set<string>();
 
+              const answerKeywords = isFinishedAssistant
+                ? extractSignificantKeywords(msg.text)
+                : [];
+
               const highConfSources = isFinishedAssistant
                 ? allUniqueMessageSources.filter(
-                    (src) => Boolean(src.image_url) && isHighConfidenceSource(src),
+                    (src) =>
+                      Boolean(src.image_url) &&
+                      isHighConfidenceSource(src) &&
+                      hasMeaningfulKeywordMatch(src, answerKeywords),
                   )
                 : [];
 
@@ -902,9 +934,12 @@ export function ChatView({
                         onClick={() =>
                           setPreviewImage({
                             msgId: msg.id,
+                            sourceNum: src.n,
                             url: src.image_url!,
                             title: src.source,
                             page: src.page,
+                            score: src.score,
+                            snippet: src.snippet,
                           })
                         }
                         className="group/strip relative overflow-hidden rounded-xl border border-white/[0.12] bg-[#0d0f14] text-left transition-colors hover:border-white/[0.28]"
@@ -980,9 +1015,12 @@ export function ChatView({
                                       onClick={() =>
                                         setPreviewImage({
                                           msgId: msg.id,
+                                          sourceNum: src.n,
                                           url: src.image_url!,
                                           title: src.source,
                                           page: src.page,
+                                          score: src.score,
+                                          snippet: src.snippet,
                                         })
                                       }
                                       className="group/high relative block w-full overflow-hidden rounded-xl border border-white/[0.24] bg-[#0d0f14] text-left transition-colors hover:border-white/[0.4]"
@@ -1090,9 +1128,12 @@ export function ChatView({
                                                   onClick={() =>
                                                     setPreviewImage({
                                                       msgId: msg.id,
+                                                      sourceNum: itemSrc.n,
                                                       url: itemSrc.image_url!,
                                                       title: itemSrc.source,
                                                       page: itemSrc.page,
+                                                      score: itemSrc.score,
+                                                      snippet: itemSrc.snippet,
                                                     })
                                                   }
                                                   className="group/case relative h-24 w-full shrink-0 overflow-hidden rounded-xl border border-white/[0.12] bg-[#0d0f14] text-left transition-colors hover:border-white/[0.28] sm:h-24 sm:w-36"
@@ -1304,9 +1345,12 @@ export function ChatView({
                                               onClick={() =>
                                                 setPreviewImage({
                                                   msgId: msg.id,
+                                                  sourceNum: src.n,
                                                   url: src.image_url!,
                                                   title: src.source,
                                                   page: src.page,
+                                                  score: src.score,
+                                                  snippet: src.snippet,
                                                 })
                                               }
                                               className="group/img relative mt-2.5 block w-full overflow-hidden rounded-lg border border-white/[0.1] bg-[#080a0e] text-left transition-colors hover:border-white/[0.26]"
@@ -1518,33 +1562,74 @@ export function ChatView({
                 </div>
               </div>
 
-              <div className="relative flex min-h-[260px] items-center justify-center overflow-auto bg-[#07080b] p-4">
-                {hasMultiplePreviewImages && (
-                  <button
-                    type="button"
-                    onClick={showPrevImage}
-                    aria-label="Edellinen kuva"
-                    className="absolute left-3 top-1/2 z-10 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white/[0.16] bg-[#0d0f14]/90 text-zinc-200 shadow-lg backdrop-blur transition-colors hover:border-white/35 hover:bg-[#171b24] hover:text-white"
-                  >
-                    <ChevronLeft className="h-5 w-5" />
-                  </button>
-                )}
+              <div className="overflow-y-auto bg-[#07080b]">
+                <div className="relative flex min-h-[260px] items-center justify-center p-4">
+                  {hasMultiplePreviewImages && (
+                    <button
+                      type="button"
+                      onClick={showPrevImage}
+                      aria-label="Edellinen kuva"
+                      className="absolute left-3 top-1/2 z-10 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white/[0.16] bg-[#0d0f14]/90 text-zinc-200 shadow-lg backdrop-blur transition-colors hover:border-white/35 hover:bg-[#171b24] hover:text-white"
+                    >
+                      <ChevronLeft className="h-5 w-5" />
+                    </button>
+                  )}
 
-                <img
-                  src={previewImage.url}
-                  alt={`${previewImage.title}${previewImage.page ? `, sivu ${previewImage.page}` : ""}`}
-                  className="mx-auto max-h-[76vh] w-auto rounded-lg object-contain"
-                />
+                  <img
+                    src={previewImage.url}
+                    alt={`${previewImage.title}${previewImage.page ? `, sivu ${previewImage.page}` : ""}`}
+                    className="mx-auto max-h-[62vh] w-auto rounded-lg object-contain"
+                  />
 
-                {hasMultiplePreviewImages && (
-                  <button
-                    type="button"
-                    onClick={showNextImage}
-                    aria-label="Seuraava kuva"
-                    className="absolute right-3 top-1/2 z-10 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white/[0.16] bg-[#0d0f14]/90 text-zinc-200 shadow-lg backdrop-blur transition-colors hover:border-white/35 hover:bg-[#171b24] hover:text-white"
-                  >
-                    <ChevronRight className="h-5 w-5" />
-                  </button>
+                  {hasMultiplePreviewImages && (
+                    <button
+                      type="button"
+                      onClick={showNextImage}
+                      aria-label="Seuraava kuva"
+                      className="absolute right-3 top-1/2 z-10 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white/[0.16] bg-[#0d0f14]/90 text-zinc-200 shadow-lg backdrop-blur transition-colors hover:border-white/35 hover:bg-[#171b24] hover:text-white"
+                    >
+                      <ChevronRight className="h-5 w-5" />
+                    </button>
+                  )}
+                </div>
+
+                {(previewImage.sourceNum !== undefined ||
+                  previewImage.title ||
+                  previewImage.page ||
+                  typeof previewImage.score === "number" ||
+                  previewImage.snippet) && (
+                  <div className="border-t border-white/[0.1] bg-[#0d0f14] px-5 py-4 text-xs text-zinc-300">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {previewImage.sourceNum !== undefined && (
+                        <span className="grid h-5 min-w-5 place-items-center rounded bg-white/[0.14] px-1.5 text-[11px] font-semibold text-white">
+                          {previewImage.sourceNum}
+                        </span>
+                      )}
+                      <span className="text-sm font-medium text-white">
+                        {previewImage.title}
+                      </span>
+                      {previewImage.page && (
+                        <span className="text-zinc-400">
+                          s. {previewImage.page}
+                        </span>
+                      )}
+                      {typeof previewImage.score === "number" && (
+                        <span className="ml-auto tabular-nums text-zinc-400">
+                          {(
+                            (previewImage.score > 1
+                              ? previewImage.score / 100
+                              : previewImage.score) * 100
+                          ).toFixed(0)}{" "}
+                          %
+                        </span>
+                      )}
+                    </div>
+                    {previewImage.snippet && (
+                      <p className="mt-2.5 whitespace-pre-line leading-5 text-zinc-300">
+                        {previewImage.snippet}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             </motion.div>
