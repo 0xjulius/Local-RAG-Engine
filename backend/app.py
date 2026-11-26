@@ -16,6 +16,7 @@ import httpx
 import qdrant_client
 from fastapi import BackgroundTasks, FastAPI, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from llama_index.core import Settings, SimpleDirectoryReader, StorageContext, VectorStoreIndex
 from llama_index.core.llms import ChatMessage
 from llama_index.core.node_parser import SentenceSplitter
@@ -26,6 +27,14 @@ from llama_index.vector_stores.qdrant import QdrantVectorStore
 from pydantic import BaseModel
 from qdrant_client.http import models as qmodels
 
+from pdf_media import (
+    delete_pdf_media,
+    extract_pdf_media,
+    get_best_image_for_text,
+    get_page_entry,
+    get_page_image_url,
+)
+
 # ---------------------------------------------------------------- config
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://host.docker.internal:1234/v1")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "lm-studio")
@@ -34,14 +43,18 @@ EMBED_MODEL = os.getenv("EMBED_MODEL", "text-embedding-bge-m3")
 QDRANT_URL = os.getenv("QDRANT_URL", "http://qdrant:6333")
 COLLECTION = os.getenv("COLLECTION", "documents")
 
-# Pidetään hakuparametrit tiiviinä (5 parasta osumaa)
-TOP_K = int(os.getenv("TOP_K", 5))
-HYBRID_TOP_K = int(os.getenv("HYBRID_TOP_K", 5))
+# Riittävä hakumäärä myös moniosaisille listoille ja yli 10 lähteelle
+TOP_K = int(os.getenv("TOP_K", 12))
+HYBRID_TOP_K = int(os.getenv("HYBRID_TOP_K", 12))
+MIN_SPECIFIC_IMAGE_SCORE = float(os.getenv("MIN_SPECIFIC_IMAGE_SCORE", "0.75"))
 
 TEMPERATURE = float(os.getenv("TEMPERATURE", 0.1))
 STRIP_THINK = os.getenv("STRIP_THINK", "true").lower() == "true"
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/data/uploads"))
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+MEDIA_DIR = Path(os.getenv("MEDIA_DIR", str(UPLOAD_DIR / "images")))
+MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+MEDIA_URL_PREFIX = "/api/media"
 
 EMBED_HINTS = (
     "embed",
@@ -226,8 +239,8 @@ def make_title(question: str, doc_names: list[str] | None = None, max_len: int =
 
 
 app = FastAPI(title="Local RAG Engine")
+app.mount(MEDIA_URL_PREFIX, StaticFiles(directory=str(MEDIA_DIR), html=False), name="media")
 
-# Päivitetty prompt: vaatii inline-viitteet JA kehottaa käyttämään väliotsikoita / Markdownia
 SYSTEM_PROMPT = (
     "You are a knowledgeable, helpful assistant answering in clear, natural Finnish. "
     "Use the numbered context below as your primary basis and cite document sources inline as [1], [2]. "
@@ -242,6 +255,8 @@ SYSTEM_PROMPT = (
     "- If the provided context has no relevant information at all, state that clearly.\n\n"
     "Structure your response clearly using Markdown formatting:\n"
     "- Start with a clear overview, then use subheadings (e.g. ## Section Title) to cover distinct aspects.\n"
+    "- When listing multiple items, examples, methods, or points, format each item with a concise **bold title** "
+    "followed by a short explanation (e.g. **Item title** — explanation) so each item is easy to scan.\n"
     "- Use **bold** text for key terms and important points.\n"
     "- Use bullet points (- ) for lists where helpful.\n\n"
     "CONTEXT:\n{context}"
@@ -376,6 +391,7 @@ def remove_document(doc_id: str) -> None:
             path.unlink()
         except Exception as e:
             print(f"Error removing file {path}: {e}")
+    delete_pdf_media(doc_id, MEDIA_DIR)
     purge_vectors(doc_id)
     DOCS.pop(doc_id, None)
     save_state()
@@ -388,18 +404,45 @@ def ingest(doc_id: str, path: Path) -> None:
         DOCS[doc_id]["status"] = "processing"
         save_state()
         docs = SimpleDirectoryReader(input_files=[str(path)]).load_data()
+        try:
+            media_manifest = extract_pdf_media(
+                pdf_path=path,
+                doc_id=doc_id,
+                output_root=MEDIA_DIR,
+                url_prefix=MEDIA_URL_PREFIX,
+            )
+        except Exception as media_err:
+            print(f"Media extraction failed for {doc_id}: {media_err}", flush=True)
+            media_manifest = None
+
         for d in docs:
-            d.metadata.update(doc_id=doc_id, conversation_id=cid, source=DOCS[doc_id]["name"])
-            # Random ids would only add noise to the embeddings and the LLM context.
-            d.excluded_embed_metadata_keys = ["doc_id", "conversation_id"]
-            d.excluded_llm_metadata_keys = ["doc_id", "conversation_id"]
+            page_image_url = get_page_image_url(
+                media_manifest,
+                d.metadata.get("page_label"),
+                prefer_embedded=True,
+                skip_toc_pages=True,
+            )
+            d.metadata.update(
+                doc_id=doc_id,
+                conversation_id=cid,
+                source=DOCS[doc_id]["name"],
+                image_url=page_image_url,
+            )
+            d.excluded_embed_metadata_keys = ["doc_id", "conversation_id", "image_url"]
+            d.excluded_llm_metadata_keys = ["doc_id", "conversation_id", "image_url"]
         VectorStoreIndex.from_documents(docs, storage_context=storage_context)
-        if doc_id not in DOCS:  # the document or its conversation was deleted while indexing
+        if doc_id not in DOCS:
+            delete_pdf_media(doc_id, MEDIA_DIR)
             purge_vectors(doc_id)
             return
-        DOCS[doc_id].update(status="ready", pages=len(docs), suggestions=[], suggestions_status="pending")
+        DOCS[doc_id].update(
+            status="ready",
+            pages=len(docs),
+            media=media_manifest,
+            suggestions=[],
+            suggestions_status="pending",
+        )
         save_state()
-        # The document is already searchable; suggestions are a bonus and must never fail the ingest.
         try:
             suggestions = generate_suggestions(docs)
         except Exception as e:
@@ -678,6 +721,46 @@ def sse(event: str, data) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _resolve_source_image_url(
+    doc_id: Any,
+    page_label: Any,
+    metadata_image_url: Any,
+    context_text: str = "",
+    allow_toc_fallback: bool = False,
+    exclude_urls: set[str] | None = None,
+) -> str | None:
+    excluded = exclude_urls or set()
+    if not doc_id:
+        if isinstance(metadata_image_url, str) and metadata_image_url.strip():
+            url = metadata_image_url.strip()
+            return url if url not in excluded else None
+        return None
+
+    doc_entry = DOCS.get(str(doc_id))
+    media_manifest = doc_entry.get("media") if isinstance(doc_entry, dict) else None
+    entry = get_page_entry(media_manifest, page_label)
+
+    if isinstance(entry, dict) and entry.get("is_toc_like") and not allow_toc_fallback:
+        return None
+
+    resolved = get_best_image_for_text(
+        media_manifest=media_manifest,
+        page_label=page_label,
+        query_or_chunk_text=context_text,
+        prefer_embedded=True,
+        skip_toc_pages=not allow_toc_fallback,
+        exclude_urls=excluded,
+    )
+    if resolved:
+        return resolved
+
+    if isinstance(metadata_image_url, str) and metadata_image_url.strip():
+        url = metadata_image_url.strip()
+        if url not in excluded:
+            return url
+    return None
+
+
 @app.post("/api/query")
 async def query(q: Query):
     t0 = time.time()
@@ -685,14 +768,26 @@ async def query(q: Query):
     active_model = (q.model or "").strip() or LLM_MODEL
     llm_client = build_llm(model_name=active_model, temperature=TEMPERATURE, timeout=300)
 
-    # Only search the documents that belong to this conversation.
+    is_list_question = bool(
+        re.search(
+            r"\b(lista|listaa|luettele|esimerkkiä|esimerkkejä|kohtaa|vaihtoehtoa|ruokaa|ruokia|tyyppiä|tyyppejä|tapaa|tapoja|syytä|syitä|ominaisuutta|ominaisuuksia)\b",
+            q.question.lower(),
+        )
+        or re.search(
+            r"\b\d+\s+(esimerkkiä|kohtaa|vaihtoehtoa|ruokaa|tyyppiä|tapaa|syytä|ominaisuutta)\b",
+            q.question.lower(),
+        )
+    )
+    effective_top_k = max(TOP_K, 18) if is_list_question else max(TOP_K, 12)
+    effective_hybrid_top_k = max(HYBRID_TOP_K, 18) if is_list_question else max(HYBRID_TOP_K, 12)
+
     nodes = []
     if any(d["status"] == "ready" for d in conv_docs(conv["id"])):
         retriever = index.as_retriever(
             vector_store_query_mode="hybrid",
-            similarity_top_k=TOP_K,
-            sparse_top_k=TOP_K,
-            hybrid_top_k=HYBRID_TOP_K,
+            similarity_top_k=effective_top_k,
+            sparse_top_k=effective_top_k,
+            hybrid_top_k=effective_hybrid_top_k,
             filters=MetadataFilters(
                 filters=[MetadataFilter(key="conversation_id", value=conv["id"])]
             ),
@@ -700,17 +795,68 @@ async def query(q: Query):
         nodes = await retriever.aretrieve(q.question)
     retrieval_ms = int((time.time() - t0) * 1000)
 
-    sources = [
-        {
-            "n": i + 1,
-            "doc_id": n.metadata.get("doc_id"),
-            "source": n.metadata.get("source"),
-            "page": n.metadata.get("page_label"),
-            "score": round(n.score or 0, 4),
-            "snippet": n.text[:240] if n.text else "No text extracted",
-        }
-        for i, n in enumerate(nodes)
+    # Järjestetään osumat pistemäärän mukaan, jotta >75% osumat saavat kuvat ensin
+    ranked_pairs = sorted(
+        enumerate(nodes),
+        key=lambda item: float(item[1].score or 0.0),
+        reverse=True,
+    )
+
+    high_conf_pairs = [
+        pair for pair in ranked_pairs if float(pair[1].score or 0.0) > MIN_SPECIFIC_IMAGE_SCORE
     ]
+    # Yksittäisessä kysymyksessä suositaan >75% kuvia; jos yhtään ei ylitä rajaa, käytetään parasta osumaa
+    image_eligible_ids = (
+        None
+        if is_list_question
+        else {id(n) for _, n in (high_conf_pairs if high_conf_pairs else ranked_pairs[:1])}
+    )
+
+    used_image_urls: set[str] = set()
+    image_by_node_idx: dict[int, str | None] = {}
+
+    for orig_idx, n in ranked_pairs:
+        score_val = float(n.score or 0.0)
+        can_show_image = (
+            is_list_question
+            or (image_eligible_ids is not None and id(n) in image_eligible_ids and score_val > 0.0)
+        )
+        if not can_show_image:
+            image_by_node_idx[orig_idx] = None
+            continue
+
+        combined_ctx = f"{q.question}\n{(n.text or '')[:450]}"
+        img_url = _resolve_source_image_url(
+            n.metadata.get("doc_id"),
+            n.metadata.get("page_label"),
+            n.metadata.get("image_url"),
+            context_text=combined_ctx,
+            allow_toc_fallback=False,
+            exclude_urls=used_image_urls if not is_list_question else None,
+        )
+        if img_url:
+            used_image_urls.add(img_url)
+        image_by_node_idx[orig_idx] = img_url
+
+    raw_sources = []
+    for i, n in enumerate(nodes):
+        raw_sources.append(
+            {
+                "n": i + 1,
+                "doc_id": n.metadata.get("doc_id"),
+                "source": n.metadata.get("source"),
+                "page": n.metadata.get("page_label"),
+                "score": round(n.score or 0, 4),
+                "snippet": n.text[:240] if n.text else "No text extracted",
+                "image_url": image_by_node_idx.get(i),
+            }
+        )
+
+    limit_sources = 16 if is_list_question else min(len(raw_sources), 12)
+    sources = raw_sources[:limit_sources]
+    for idx, s in enumerate(sources):
+        s["n"] = idx + 1
+
     log_entry = {
         "id": uuid.uuid4().hex[:12],
         "conversation_id": conv["id"],
@@ -729,7 +875,6 @@ async def query(q: Query):
     SEARCH_LOG.append(log_entry)
     del SEARCH_LOG[:-MAX_LOG_ENTRIES]
 
-    # Collect prior questions and suggestions before appending the new exchange.
     prior_questions = [
         m.get("text", "")
         for m in conv.get("messages", [])
@@ -741,7 +886,6 @@ async def query(q: Query):
                 if isinstance(fq, str) and fq.strip():
                     prior_questions.append(fq.strip())
 
-    # Persist the exchange in the conversation history.
     assistant_msg = {
         "id": uuid.uuid4().hex[:12],
         "sender": "assistant",
@@ -764,7 +908,6 @@ async def query(q: Query):
     save_state()
 
     def finalize() -> None:
-        """Runs when the stream ends, also when the client disconnects midway."""
         text = log_entry["answer"]
         if log_entry["error"]:
             text += f"\n\n⚠️ *Virhe: LLM server error: {log_entry['error']}*"
@@ -857,14 +1000,12 @@ async def query(q: Query):
 # ---------------------------------------------------------------- admin
 @app.get("/api/admin/search-logs")
 def search_logs():
-    """Lightweight list for the admin table (no answer text or sources)."""
     heavy = {"answer", "sources"}
     return [{k: v for k, v in e.items() if k not in heavy} for e in SEARCH_LOG[-100:]]
 
 
 @app.get("/api/admin/search-logs/{log_id}")
 def search_log_detail(log_id: str):
-    """Full entry: question, streamed answer and the retrieved sources."""
     for e in reversed(SEARCH_LOG):
         if e["id"] == log_id:
             return e

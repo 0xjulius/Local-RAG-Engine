@@ -16,6 +16,7 @@ export interface SourceCitation {
   page?: string | number;
   score: number;
   snippet: string;
+  image_url?: string | null;
 }
 
 export interface Message {

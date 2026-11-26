@@ -10,3 +10,4 @@ qdrant-client
 fastembed
 pypdf
 pydantic
+pymupdf
