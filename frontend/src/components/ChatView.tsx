@@ -46,6 +46,7 @@ const BOTTOM_THRESHOLD = 96;
 const EASE_OUT: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const MAX_IMAGES_PER_SECTION = 3;
 const MAX_TOTAL_IMAGES = 12;
+const HIGH_CONFIDENCE_THRESHOLD = 0.95;
 
 const GENERAL_STARTER_QUESTION =
   "Mikä on aineiston pääaihe ja keskeisimmät teemat?";
@@ -55,6 +56,38 @@ const EXTRA_GENERAL_QUESTIONS = [
   "Mitkä ovat keskeisimmät käytännön ohjeet, säännöt tai poikkeukset?",
   "Millaisia yhteenvetoja tai vertailuja aineistosta voidaan tehdä?",
 ];
+
+function getNormalizedScore(src: SourceCitation): number {
+  if (typeof src.score !== "number" || Number.isNaN(src.score)) return 0;
+  return src.score > 1 ? src.score / 100 : src.score;
+}
+
+function isHighConfidenceSource(src: SourceCitation): boolean {
+  return getNormalizedScore(src) >= HIGH_CONFIDENCE_THRESHOLD;
+}
+
+function isLikelyWebsiteOrCoverImage(src: SourceCitation): boolean {
+  const snippet = (src.snippet || "").trim();
+  const sourceTitle = (src.source || "").trim();
+  const combined = `${snippet} ${sourceTitle}`;
+
+  const hasUrlOrDomain =
+    /\bhttps?:\/\/\S+|\bwww\.\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|fi|org|net|io|co|edu|gov|me|info|biz)\b/i.test(
+      combined,
+    );
+
+  const slashCount = (snippet.match(/[\/\\]/g) ?? []).length;
+  const hasPathLikeSlashes =
+    slashCount >= 3 ||
+    /(?:^|\s)[a-z0-9_-]+\/[a-z0-9_-]+\/[a-z0-9_-]+/i.test(snippet);
+
+  const hasBackCoverOrWebRef =
+    /\b(takakansi|back\s*cover|isbn|lähde\s*:|lähteet\s*:)\b/i.test(
+      snippet,
+    ) && (hasUrlOrDomain || hasPathLikeSlashes);
+
+  return hasUrlOrDomain || hasPathLikeSlashes || hasBackCoverOrWebRef;
+}
 
 function hasFilesDragged(e: React.DragEvent): boolean {
   return Array.from(e.dataTransfer?.types ?? []).includes("Files");
@@ -211,6 +244,12 @@ function visualScore(src: SourceCitation): number {
 
   let score = 0;
 
+  if (isHighConfidenceSource(src)) {
+    score += 100;
+  }
+
+  score += Math.round(getNormalizedScore(src) * 20);
+
   if (/\b(contents|sisällysluettelo|table of contents)\b/i.test(lower)) {
     score -= 3;
   }
@@ -241,6 +280,7 @@ function getUniqueVisualSources(
   return sources
     .filter((src, idx, arr) => {
       if (!src.image_url) return false;
+      if (isLikelyWebsiteOrCoverImage(src)) return false;
       const key = `${msgId}-${src.n}`;
       if (brokenImages[key]) return false;
       return arr.findIndex((item) => item.image_url === src.image_url) === idx;
@@ -272,77 +312,107 @@ function getLightboxImagesForMessage(
   return items;
 }
 
+function extractSignificantKeywords(text: string): string[] {
+  return Array.from(
+    new Set(
+      text
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}-]+/u)
+        .map((w) => w.replace(/^-+|-+$/g, ""))
+        .filter((w) => w.length >= 3),
+    ),
+  );
+}
+
+function scoreSourceForKeywords(
+  src: SourceCitation,
+  keywords: string[],
+  otherContextKeywords: string[],
+): number {
+  if (!src.image_url || keywords.length === 0) return 0;
+
+  const snippet = (src.snippet || "").toLowerCase();
+  const sourceTitle = (src.source || "").toLowerCase();
+  const haystack = `${snippet} ${sourceTitle}`;
+
+  const ownSet = new Set(keywords.map((k) => k.toLowerCase()));
+  const foreignTerms = Array.from(
+    new Set(otherContextKeywords.map((k) => k.toLowerCase())),
+  ).filter((t) => !ownSet.has(t));
+
+  let score = 0;
+
+  for (const term of ownSet) {
+    if (snippet.includes(term)) {
+      score += 3;
+    } else if (sourceTitle.includes(term)) {
+      score += 2;
+    }
+  }
+
+  const foreignHitCount = foreignTerms.filter((ft) =>
+    haystack.includes(ft),
+  ).length;
+
+  if (score === 0 && foreignHitCount > 0) {
+    return -10;
+  }
+
+  if (score > 0 && foreignHitCount > 0) {
+    score -= foreignHitCount * 2;
+  }
+
+  return score;
+}
+
 function distributeSourcesAcrossSections(
   sections: MarkdownSection[],
   sources: SourceCitation[],
   msgId: string,
   brokenImages: Record<string, boolean>,
 ): SourceCitation[][] {
-  const uniqueSources = getUniqueVisualSources(sources, msgId, brokenImages);
-
+  const uniqueSources = getUniqueVisualSources(sources, msgId, brokenImages).filter(
+    (src) => !isHighConfidenceSource(src),
+  );
   const buckets: SourceCitation[][] = sections.map(() => []);
-  const headingIndices = sections
-    .map((sec, idx) => (sec.heading ? idx : -1))
-    .filter((idx) => idx !== -1);
 
-  const targetIndices =
-    headingIndices.length > 0 ? headingIndices : sections.map((_, i) => i);
-
-  if (targetIndices.length === 0 || uniqueSources.length === 0) {
+  if (sections.length === 0 || uniqueSources.length === 0) {
     return buckets;
   }
 
-  const placedIds = new Set<string>();
-
-  for (const src of uniqueSources) {
-    const snippetLower = (src.snippet || "").toLowerCase();
-    for (const secIdx of targetIndices) {
-      if (buckets[secIdx].length >= MAX_IMAGES_PER_SECTION) continue;
-      const rawHeading = sections[secIdx].heading || "";
-      const cleanHeading = rawHeading
-        .replace(/^#{1,4}\s+/, "")
-        .replace(/^(?:\*\*)?\d{1,2}\.\s*/, "")
-        .replace(/\*\*/g, "")
-        .toLowerCase();
-
-      const keywords = cleanHeading
-        .split(/[\s(),/&-]+/)
-        .filter((w) => w.length >= 4);
-
-      if (keywords.some((kw) => snippetLower.includes(kw))) {
-        buckets[secIdx].push(src);
-        placedIds.add(src.image_url!);
-        break;
-      }
-    }
-  }
-
-  const remaining = uniqueSources.filter(
-    (src) => !placedIds.has(src.image_url!),
+  const sectionKeywords = sections.map((sec) =>
+    extractSignificantKeywords(`${sec.heading || ""} ${sec.body || ""}`),
   );
 
-  let prog = true;
-  while (remaining.length > 0 && prog) {
-    prog = false;
-    for (const secIdx of targetIndices) {
-      if (remaining.length === 0) break;
-      if (buckets[secIdx].length < MAX_IMAGES_PER_SECTION) {
-        const nextSrc = remaining.shift()!;
-        buckets[secIdx].push(nextSrc);
-        placedIds.add(nextSrc.image_url!);
-        prog = true;
-      }
-    }
-  }
+  const placedUrls = new Set<string>();
 
-  if (remaining.length > 0) {
-    for (const secIdx of targetIndices) {
-      while (
-        remaining.length > 0 &&
-        buckets[secIdx].length < MAX_IMAGES_PER_SECTION
-      ) {
-        buckets[secIdx].push(remaining.shift()!);
+  for (const src of uniqueSources) {
+    if (!src.image_url || placedUrls.has(src.image_url)) continue;
+
+    let bestSecIdx = -1;
+    let bestScore = 0;
+
+    sections.forEach((sec, secIdx) => {
+      if (buckets[secIdx].length >= MAX_IMAGES_PER_SECTION) return;
+      const headingKws = extractSignificantKeywords(sec.heading || "");
+      const bodyKws = sectionKeywords[secIdx];
+      const targetKws = headingKws.length > 0 ? headingKws : bodyKws;
+      const otherKws = sections
+        .filter((_, idx) => idx !== secIdx)
+        .flatMap((s) =>
+          extractSignificantKeywords(`${s.heading || ""} ${s.body || ""}`),
+        );
+
+      const s = scoreSourceForKeywords(src, targetKws, otherKws);
+      if (s > bestScore) {
+        bestScore = s;
+        bestSecIdx = secIdx;
       }
+    });
+
+    if (bestSecIdx !== -1 && bestScore > 0) {
+      buckets[bestSecIdx].push(src);
+      placedUrls.add(src.image_url);
     }
   }
 
@@ -352,48 +422,53 @@ function distributeSourcesAcrossSections(
 function assignSourcesToCaseItems(
   cases: CaseItemBlock[],
   availableSources: SourceCitation[],
+  usedUrls: Set<string>,
 ): CaseItemBlock[] {
-  const pool = [...availableSources];
-  const usedUrls = new Set<string>();
   const results: CaseItemBlock[] = cases.map((item) => ({ ...item }));
+  const claimedInPass = new Set<string>();
 
-  // 1. vaihe: yritetään löytää otsikon/sisällön avainsanoihin täsmäävä kuva
-  for (const item of results) {
-    const plainTitle = `${item.titleMarkdown} ${item.bodyMarkdown}`
-      .replace(/\*\*/g, "")
-      .toLowerCase();
-    const keywords = plainTitle
-      .split(/[\s(),/—–-]+/)
-      .filter((w) => w.length >= 4);
+  const itemKeywordLists = results.map((item) => {
+    const titleKws = extractSignificantKeywords(item.titleMarkdown);
+    const bodyKws = extractSignificantKeywords(item.bodyMarkdown);
+    return {
+      titleKws,
+      allKws: Array.from(new Set([...titleKws, ...bodyKws])),
+    };
+  });
 
-    if (keywords.length === 0) continue;
+  results.forEach((item, idx) => {
+    const { titleKws, allKws } = itemKeywordLists[idx];
+    const primaryKws = titleKws.length > 0 ? titleKws : allKws;
+    if (primaryKws.length === 0) return;
 
-    const matchedIdx = pool.findIndex((src) => {
-      if (!src.image_url || usedUrls.has(src.image_url)) return false;
-      const snip = (src.snippet || "").toLowerCase();
-      return keywords.some((kw) => snip.includes(kw));
-    });
+    const otherItemKws = results
+      .filter((_, otherIdx) => otherIdx !== idx)
+      .flatMap((other) =>
+        extractSignificantKeywords(`${other.titleMarkdown} ${other.bodyMarkdown}`),
+      );
 
-    if (matchedIdx !== -1) {
-      const [chosen] = pool.splice(matchedIdx, 1);
-      usedUrls.add(chosen.image_url!);
-      item.matchedSource = chosen;
+    let bestSrc: SourceCitation | undefined;
+    let bestScore = 0;
+
+    for (const src of availableSources) {
+      if (!src.image_url) continue;
+      if (usedUrls.has(src.image_url) || claimedInPass.has(src.image_url)) {
+        continue;
+      }
+
+      const s = scoreSourceForKeywords(src, allKws, otherItemKws);
+      if (s > bestScore) {
+        bestScore = s;
+        bestSrc = src;
+      }
     }
-  }
 
-  // 2. vaihe: jaetaan loput uniikit kuvat listan riveille lentokone-esimerkin tyyliin
-  const remainingUnique = pool.filter(
-    (src) => src.image_url && !usedUrls.has(src.image_url),
-  );
-  let nextRemIdx = 0;
-  for (const item of results) {
-    if (item.matchedSource) continue;
-    if (nextRemIdx < remainingUnique.length) {
-      const chosen = remainingUnique[nextRemIdx++];
-      usedUrls.add(chosen.image_url!);
-      item.matchedSource = chosen;
+    if (bestSrc && bestSrc.image_url && bestScore > 0) {
+      item.matchedSource = bestSrc;
+      claimedInPass.add(bestSrc.image_url);
+      usedUrls.add(bestSrc.image_url);
     }
-  }
+  });
 
   return results;
 }
@@ -788,12 +863,28 @@ export function ChatView({
                 ? getUniqueVisualSources(msg.sources ?? [], msg.id, brokenImages)
                 : [];
 
+              const answerUsedImageUrls = new Set<string>();
+
+              const highConfSources = isFinishedAssistant
+                ? allUniqueMessageSources.filter(
+                    (src) => Boolean(src.image_url) && isHighConfidenceSource(src),
+                  )
+                : [];
+
               const renderSectionStrip = (
                 stripSources: SourceCitation[],
                 secIdx: number,
               ) => {
-                if (!stripSources || stripSources.length === 0) return null;
-                const isSingleImage = stripSources.length === 1;
+                const freshSources = stripSources.filter((src) => {
+                  if (!src.image_url || answerUsedImageUrls.has(src.image_url)) {
+                    return false;
+                  }
+                  answerUsedImageUrls.add(src.image_url);
+                  return true;
+                });
+
+                if (freshSources.length === 0) return null;
+                const isSingleImage = freshSources.length === 1;
 
                 return (
                   <div
@@ -804,7 +895,7 @@ export function ChatView({
                         : "grid-cols-1 sm:grid-cols-2",
                     )}
                   >
-                    {stripSources.map((src) => (
+                    {freshSources.map((src) => (
                       <button
                         key={`strip-${msg.id}-${secIdx}-${src.n}`}
                         type="button"
@@ -869,6 +960,56 @@ export function ChatView({
                       {msg.text ? (
                         isFinishedAssistant ? (
                           <div className="space-y-4">
+                            {highConfSources.length > 0 && (
+                              <div className="space-y-2.5">
+                                {highConfSources
+                                  .filter((src) => {
+                                    if (
+                                      !src.image_url ||
+                                      answerUsedImageUrls.has(src.image_url)
+                                    ) {
+                                      return false;
+                                    }
+                                    answerUsedImageUrls.add(src.image_url);
+                                    return true;
+                                  })
+                                  .map((src) => (
+                                    <button
+                                      key={`highconf-${msg.id}-${src.n}`}
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewImage({
+                                          msgId: msg.id,
+                                          url: src.image_url!,
+                                          title: src.source,
+                                          page: src.page,
+                                        })
+                                      }
+                                      className="group/high relative block w-full overflow-hidden rounded-xl border border-white/[0.24] bg-[#0d0f14] text-left transition-colors hover:border-white/[0.4]"
+                                      title="Avaa kuva suurempana"
+                                    >
+                                      <img
+                                        src={src.image_url!}
+                                        alt={`${src.source}${
+                                          src.page ? `, sivu ${src.page}` : ""
+                                        }`}
+                                        loading="lazy"
+                                        onError={() =>
+                                          setBrokenImages((prev) => ({
+                                            ...prev,
+                                            [`${msg.id}-${src.n}`]: true,
+                                          }))
+                                        }
+                                        className="max-h-[420px] min-h-[260px] w-full object-cover object-top transition-transform duration-200 group-hover/high:scale-[1.02] sm:min-h-[320px]"
+                                      />
+                                      <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200">
+                                        s. {src.page ?? src.n}
+                                      </span>
+                                    </button>
+                                  ))}
+                              </div>
+                            )}
+
                             {sections.map((sec, secIdx) => {
                               const stripSources = sectionBuckets[secIdx] ?? [];
                               const hasHeading = Boolean(sec.heading);
@@ -876,11 +1017,16 @@ export function ChatView({
                                 ? extractCaseBlocks(sec.body)
                                 : { introMarkdown: "", cases: [] };
 
+                              const lowerConfSources =
+                                allUniqueMessageSources.filter(
+                                  (s) => !isHighConfidenceSource(s),
+                                );
+
                               const combinedCasePool: SourceCitation[] = [];
                               const seenCaseUrls = new Set<string>();
                               for (const s of [
                                 ...stripSources,
-                                ...allUniqueMessageSources,
+                                ...lowerConfSources,
                               ]) {
                                 if (s.image_url && !seenCaseUrls.has(s.image_url)) {
                                   seenCaseUrls.add(s.image_url);
@@ -894,6 +1040,7 @@ export function ChatView({
                                   ? assignSourcesToCaseItems(
                                       parsedCases.cases,
                                       combinedCasePool,
+                                      answerUsedImageUrls,
                                     )
                                   : [];
 
@@ -903,7 +1050,7 @@ export function ChatView({
 
                               const useCaseRowLayout =
                                 parsedCases.cases.length >= 2 &&
-                                matchedCount >= 2;
+                                matchedCount >= 1;
 
                               return (
                                 <div key={`sec-${msg.id}-${secIdx}`}>
@@ -931,6 +1078,7 @@ export function ChatView({
                                       <div className="divide-y divide-white/[0.08]">
                                         {assignedCases.map((item, cIdx) => {
                                           const itemSrc = item.matchedSource;
+
                                           return (
                                             <div
                                               key={`case-${msg.id}-${secIdx}-${cIdx}`}
@@ -1102,7 +1250,10 @@ export function ChatView({
                                       const imageKey = `${msg.id}-${src.n}`;
                                       const hasImage =
                                         Boolean(src.image_url) &&
-                                        !brokenImages[imageKey];
+                                        !brokenImages[imageKey] &&
+                                        !isLikelyWebsiteOrCoverImage(src);
+                                      const isBigSourceImage =
+                                        isHighConfidenceSource(src);
 
                                       return (
                                         <div
@@ -1114,6 +1265,7 @@ export function ChatView({
                                           }}
                                           className={cx(
                                             "rounded-xl border p-3 text-xs transition-all duration-300",
+                                            isBigSourceImage && "sm:col-span-2",
                                             isHighlighted
                                               ? "border-white/50 bg-white/[0.1] shadow-[0_0_0_1px_rgba(255,255,255,0.22)]"
                                               : "border-white/[0.12] bg-[#0d0f14] hover:border-white/[0.22]",
@@ -1142,7 +1294,7 @@ export function ChatView({
                                               </span>
                                             )}
                                             <span className="ml-auto shrink-0 tabular-nums text-zinc-400">
-                                              {(src.score * 100).toFixed(0)} %
+                                              {(getNormalizedScore(src) * 100).toFixed(0)} %
                                             </span>
                                           </div>
 
@@ -1170,7 +1322,12 @@ export function ChatView({
                                                     [imageKey]: true,
                                                   }))
                                                 }
-                                                className="max-h-40 w-full object-cover object-top transition-transform duration-200 group-hover/img:scale-[1.02]"
+                                                className={cx(
+                                                  "w-full object-cover object-top transition-transform duration-200 group-hover/img:scale-[1.02]",
+                                                  isBigSourceImage
+                                                    ? "max-h-[380px] min-h-[240px]"
+                                                    : "max-h-40",
+                                                )}
                                               />
                                               <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200">
                                                 Suurenna

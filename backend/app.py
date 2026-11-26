@@ -46,7 +46,7 @@ COLLECTION = os.getenv("COLLECTION", "documents")
 # Riittävä hakumäärä myös moniosaisille listoille ja yli 10 lähteelle
 TOP_K = int(os.getenv("TOP_K", 12))
 HYBRID_TOP_K = int(os.getenv("HYBRID_TOP_K", 12))
-MIN_SPECIFIC_IMAGE_SCORE = float(os.getenv("MIN_SPECIFIC_IMAGE_SCORE", "0.75"))
+MIN_SPECIFIC_IMAGE_SCORE = float(os.getenv("MIN_SPECIFIC_IMAGE_SCORE", "0.50"))
 
 TEMPERATURE = float(os.getenv("TEMPERATURE", 0.1))
 STRIP_THINK = os.getenv("STRIP_THINK", "true").lower() == "true"
@@ -721,6 +721,12 @@ def sse(event: str, data) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _is_cover_or_toc_entry(entry: dict[str, Any] | None) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    return bool(entry.get("is_toc_like") or entry.get("is_cover_like"))
+
+
 def _resolve_source_image_url(
     doc_id: Any,
     page_label: Any,
@@ -730,17 +736,23 @@ def _resolve_source_image_url(
     exclude_urls: set[str] | None = None,
 ) -> str | None:
     excluded = exclude_urls or set()
+
+    def _clean_url(val: Any) -> str | None:
+        if not isinstance(val, str):
+            return None
+        cleaned = val.strip()
+        if not cleaned or cleaned in excluded:
+            return None
+        return cleaned
+
     if not doc_id:
-        if isinstance(metadata_image_url, str) and metadata_image_url.strip():
-            url = metadata_image_url.strip()
-            return url if url not in excluded else None
-        return None
+        return _clean_url(metadata_image_url)
 
     doc_entry = DOCS.get(str(doc_id))
     media_manifest = doc_entry.get("media") if isinstance(doc_entry, dict) else None
     entry = get_page_entry(media_manifest, page_label)
 
-    if isinstance(entry, dict) and entry.get("is_toc_like") and not allow_toc_fallback:
+    if _is_cover_or_toc_entry(entry) and not allow_toc_fallback:
         return None
 
     resolved = get_best_image_for_text(
@@ -751,14 +763,15 @@ def _resolve_source_image_url(
         skip_toc_pages=not allow_toc_fallback,
         exclude_urls=excluded,
     )
-    if resolved:
-        return resolved
+    cleaned_resolved = _clean_url(resolved)
+    if cleaned_resolved:
+        return cleaned_resolved
 
-    if isinstance(metadata_image_url, str) and metadata_image_url.strip():
-        url = metadata_image_url.strip()
-        if url not in excluded:
-            return url
-    return None
+    # Jos metadata_image_url osoittaa kansi-/sisällysluettelosivulle, älä käytä sitä oletuksena
+    if isinstance(entry, dict) and _is_cover_or_toc_entry(entry) and not allow_toc_fallback:
+        return None
+
+    return _clean_url(metadata_image_url)
 
 
 @app.post("/api/query")
@@ -795,34 +808,43 @@ async def query(q: Query):
         nodes = await retriever.aretrieve(q.question)
     retrieval_ms = int((time.time() - t0) * 1000)
 
-    # Järjestetään osumat pistemäärän mukaan, jotta >75% osumat saavat kuvat ensin
+    # Järjestetään osumat pistemäärän mukaan ja suositaan ei-kansi-/ei-sisällysluettelosivuja
+    def _is_excluded_page(node: Any) -> bool:
+        d_id = node.metadata.get("doc_id")
+        p_lbl = node.metadata.get("page_label")
+        if not d_id:
+            return False
+        doc_entry = DOCS.get(str(d_id))
+        media_manifest = doc_entry.get("media") if isinstance(doc_entry, dict) else None
+        return _is_cover_or_toc_entry(get_page_entry(media_manifest, p_lbl))
+
     ranked_pairs = sorted(
         enumerate(nodes),
-        key=lambda item: float(item[1].score or 0.0),
+        key=lambda item: (
+            0 if _is_excluded_page(item[1]) else 1,
+            float(item[1].score or 0.0),
+        ),
         reverse=True,
     )
 
+    non_excluded_pairs = [pair for pair in ranked_pairs if not _is_excluded_page(pair[1])]
+    candidate_pool = non_excluded_pairs if non_excluded_pairs else ranked_pairs
+
     high_conf_pairs = [
-        pair for pair in ranked_pairs if float(pair[1].score or 0.0) > MIN_SPECIFIC_IMAGE_SCORE
+        pair for pair in candidate_pool if float(pair[1].score or 0.0) > MIN_SPECIFIC_IMAGE_SCORE
     ]
-    # Yksittäisessä kysymyksessä suositaan >75% kuvia; jos yhtään ei ylitä rajaa, käytetään parasta osumaa
-    image_eligible_ids = (
-        None
-        if is_list_question
-        else {id(n) for _, n in (high_conf_pairs if high_conf_pairs else ranked_pairs[:1])}
-    )
+    if is_list_question:
+        eligible_pairs = high_conf_pairs if high_conf_pairs else candidate_pool
+    else:
+        eligible_pairs = high_conf_pairs if high_conf_pairs else candidate_pool[:1]
+
+    eligible_node_ids = {id(n) for _, n in eligible_pairs if float(n.score or 0.0) > 0.0}
 
     used_image_urls: set[str] = set()
-    image_by_node_idx: dict[int, str | None] = {}
+    image_by_node_idx: dict[int, str | None] = {i: None for i in range(len(nodes))}
 
     for orig_idx, n in ranked_pairs:
-        score_val = float(n.score or 0.0)
-        can_show_image = (
-            is_list_question
-            or (image_eligible_ids is not None and id(n) in image_eligible_ids and score_val > 0.0)
-        )
-        if not can_show_image:
-            image_by_node_idx[orig_idx] = None
+        if id(n) not in eligible_node_ids:
             continue
 
         combined_ctx = f"{q.question}\n{(n.text or '')[:450]}"
@@ -832,11 +854,11 @@ async def query(q: Query):
             n.metadata.get("image_url"),
             context_text=combined_ctx,
             allow_toc_fallback=False,
-            exclude_urls=used_image_urls if not is_list_question else None,
+            exclude_urls=used_image_urls,
         )
-        if img_url:
+        if img_url and img_url not in used_image_urls:
             used_image_urls.add(img_url)
-        image_by_node_idx[orig_idx] = img_url
+            image_by_node_idx[orig_idx] = img_url
 
     raw_sources = []
     for i, n in enumerate(nodes):
