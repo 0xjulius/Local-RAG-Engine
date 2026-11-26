@@ -2,6 +2,7 @@
 
 Async ingestion -> hybrid retrieval (dense + BM25 in Qdrant) -> cited, streamed answers.
 """
+import asyncio
 import json
 import os
 import re
@@ -143,6 +144,7 @@ def make_title(question: str) -> str:
     t = " ".join(question.split())
     return t if len(t) <= 60 else t[:57].rstrip() + "..."
 
+
 app = FastAPI(title="Local RAG Engine")
 
 # Päivitetty prompt: vaatii inline-viitteet JA kehottaa käyttämään väliotsikoita / Markdownia
@@ -158,30 +160,113 @@ SYSTEM_PROMPT = (
 )
 
 
+def _parse_json_string_array(raw: str, limit: int) -> list[str]:
+    cleaned = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL)
+    match = re.search(r"\[.*\]", cleaned, flags=re.DOTALL)
+    if not match:
+        return []
+    try:
+        items = json.loads(match.group(0))
+    except Exception:
+        return []
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            q = item.strip().strip('"').strip("'")
+            if 6 <= len(q) <= 120 and q not in out:
+                out.append(q)
+        if len(out) >= limit:
+            break
+    return out
+
+
 # ---------------------------------------------------------------- ingestion
 def generate_suggestions(docs, n: int = 3) -> list[str]:
-    """Ask the LLM for a few example questions about the document, in the document's language."""
+    """Ask the LLM for example questions about the document, always in Finnish."""
     pages = [d.text.strip() for d in docs if d.text and d.text.strip()]
     if not pages:
         return []
-    step = max(1, len(pages) // 6)
-    sample = "\n\n".join(p[:700] for p in pages[::step][:6])
+    step = max(1, len(pages) // 8)
+    sample = "\n\n".join(p[:750] for p in pages[::step][:8])
     prompt = (
-        f"Below are excerpts from a document. Write {n} short, specific questions a reader "
-        "could ask about its content, each answerable from the excerpts.\n"
-        "Rules: write the questions in the same language as the excerpts; "
-        "max 80 characters each; no numbering; do not mention 'the document' or 'the text'.\n"
-        "Return ONLY a JSON array of strings.\n\n"
-        f"EXCERPTS:\n{sample}"
+        "Alla on katkelmia dokumentista. Muotoile niiden sisällön pohjalta "
+        f"{n} lyhyttä ja täsmällistä kysymystä, joihin katkelmat antavat vastauksen.\n"
+        "Säännöt:\n"
+        "- Kirjoita kysymykset AINA suomeksi, vaikka aineisto olisi englanniksi tai muulla kielellä.\n"
+        "- Enintään 80 merkkiä per kysymys.\n"
+        "- Ei numerointia tai luettelomerkkejä.\n"
+        "- Älä mainitse sanoja 'dokumentti', 'aineisto', 'liite' tai 'teksti'.\n"
+        "Palauta VAIN JSON-taulukko merkkijonoja, ei muuta tekstiä.\n\n"
+        f"KATKELMAT:\n{sample}"
     )
     raw = Settings.llm.chat([ChatMessage(role="user", content=prompt)]).message.content or ""
-    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL)
-    match = re.search(r"\[.*\]", raw, flags=re.DOTALL)
-    if not match:
+    return _parse_json_string_array(raw, n)
+
+
+def generate_followups(
+    question: str,
+    answer: str,
+    context_text: str,
+    prior_questions: list[str] | None = None,
+    n: int = 3,
+) -> list[str]:
+    """Generate concise follow-up questions after an answer, always in Finnish."""
+    q_clean = (question or "").strip()
+    a_clean = (answer or "").strip()
+    if not q_clean or not a_clean:
         return []
-    items = json.loads(match.group(0))
-    out = [q.strip() for q in items if isinstance(q, str) and 8 <= len(q.strip()) <= 120]
-    return out[:n]
+
+    seen_lower = {q_clean.lower()}
+    recent_prior: list[str] = []
+    for pq in prior_questions or []:
+        if isinstance(pq, str) and pq.strip():
+            cleaned = pq.strip()
+            seen_lower.add(cleaned.lower())
+            recent_prior.append(cleaned)
+
+    avoid_block = ""
+    if recent_prior:
+        avoid_block = (
+            "Älä toista tai muotoile uudelleen näitä aiempia kysymyksiä tai ehdotuksia:\n- "
+            + "\n- ".join(recent_prior[-8:])
+            + "\n\n"
+        )
+
+    prompt = (
+        "Alla on keskustelun kysymys, annettu vastaus ja lähdeaineiston katkelmia. "
+        f"Ehdota {n} luontevaa jatkokysymystä, jotka syventävät aihetta tai kartoittavat "
+        "aiheeseen liittyviä tärkeitä yksityiskohtia.\n"
+        "Säännöt:\n"
+        "- Kirjoita jatkokysymykset AINA suomeksi, vaikka aineisto, kysymys tai vastaus olisi englanniksi.\n"
+        "- Enintään 85 merkkiä per kysymys.\n"
+        "- Ei numerointia tai luettelomerkkejä.\n"
+        "- Älä toista jo kysyttyä kysymystä tai aiemmin ehdotettuja jatkokysymyksiä.\n"
+        "Palauta VAIN JSON-taulukko merkkijonoja, ei muuta tekstiä.\n\n"
+        f"{avoid_block}"
+        f"KYSYMYS:\n{q_clean[:400]}\n\n"
+        f"VASTAUS:\n{a_clean[:1400]}\n\n"
+        f"LÄHDEKATKELMAT:\n{context_text[:1200]}"
+    )
+    try:
+        followup_llm = OpenAILike(
+            model=LLM_MODEL,
+            api_base=LLM_BASE_URL,
+            api_key=LLM_API_KEY,
+            is_chat_model=True,
+            temperature=max(TEMPERATURE, 0.45),
+            timeout=120,
+        )
+        raw = followup_llm.chat([ChatMessage(role="user", content=prompt)]).message.content or ""
+        items = _parse_json_string_array(raw, n + 3)
+        filtered = [q for q in items if q.lower() not in seen_lower][:n]
+        print(f"[followups] raw={raw!r}", flush=True)
+        print(f"[followups] filtered={filtered!r}", flush=True)
+        return filtered
+    except Exception as e:
+        print(f"Follow-up generation failed: {e}", flush=True)
+        return []
 
 
 def purge_vectors(doc_id: str) -> None:
@@ -373,7 +458,7 @@ class ThinkStripper:
 
 
 def sse(event: str, data) -> str:
-    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 @app.post("/api/query")
@@ -423,12 +508,25 @@ async def query(q: Query):
     SEARCH_LOG.append(log_entry)
     del SEARCH_LOG[:-MAX_LOG_ENTRIES]
 
+    # Collect prior questions and suggestions before appending the new exchange.
+    prior_questions = [
+        m.get("text", "")
+        for m in conv.get("messages", [])
+        if m.get("sender") == "user" and m.get("text")
+    ]
+    for m in conv.get("messages", []):
+        if m.get("sender") == "assistant":
+            for fq in m.get("followups") or []:
+                if isinstance(fq, str) and fq.strip():
+                    prior_questions.append(fq.strip())
+
     # Persist the exchange in the conversation history.
     assistant_msg = {
         "id": uuid.uuid4().hex[:12],
         "sender": "assistant",
         "text": "",
         "sources": sources,
+        "followups": [],
         "retrieval_ms": retrieval_ms,
         "total_ms": None,
     }
@@ -487,6 +585,19 @@ async def query(q: Query):
                 if tail:
                     log_entry["answer"] += tail
                     yield sse("token", tail)
+
+            followups = await asyncio.to_thread(
+                generate_followups,
+                q.question,
+                log_entry["answer"],
+                context,
+                prior_questions,
+                3,
+            )
+            if followups:
+                assistant_msg["followups"] = followups
+                yield sse("followups", followups)
+
             log_entry["total_ms"] = int((time.time() - t0) * 1000)
             yield sse("done", {"retrieval_ms": retrieval_ms, "total_ms": log_entry["total_ms"]})
         except Exception as e:
