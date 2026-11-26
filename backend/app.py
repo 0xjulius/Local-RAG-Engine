@@ -158,9 +158,71 @@ def conv_summary(conv: dict) -> dict:
     }
 
 
-def make_title(question: str) -> str:
-    t = " ".join(question.split())
-    return t if len(t) <= 60 else t[:57].rstrip() + "..."
+def _is_meaningless_stem(stem: str) -> bool:
+    s = (stem or "").strip()
+    if not s or len(s) <= 3:
+        return True
+
+    # Jos nimessä on selviä sanoja ja erottimia (esim. "cv pekka-pouta uusi"), säilytetään se.
+    if re.search(r"[ \-_]", s) and re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ]{3,}", s):
+        return False
+
+    has_alpha = bool(re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ]", s))
+    has_digit = bool(re.search(r"\d", s))
+    vowels = len(re.findall(r"[aeiouyåäöAEIOUYÅÄÖ]", s))
+
+    # Kirjaimia ja numeroita sekaisin ilman erottimia (esim. acf029q, jsafduifjndsautfg123)
+    if has_alpha and has_digit and len(s) >= 6 and not re.search(r"[ \-_]", s):
+        return True
+
+    # Merkkijono ilman välilyöntejä, jossa vokaaleja on hyvin vähän tai ei lainkaan
+    if " " not in s and len(s) >= 7 and vowels <= 1:
+        return True
+
+    # Pitkä yhtenäinen merkkijono ilman välilyöntejä/viivoja (esim. jsafduifjndsautfg)
+    if len(s) >= 12 and not re.search(r"[ \-_]", s):
+        return True
+
+    return False
+
+
+def make_title(question: str, doc_names: list[str] | None = None, max_len: int = 72) -> str:
+    q = " ".join((question or "").split()).strip()
+    stems = [
+        re.sub(r"\s+", " ", Path(n).stem.replace("_", " ")).strip()
+        for n in (doc_names or [])
+        if isinstance(n, str) and n.strip()
+    ]
+    meaningful_names = list(
+        dict.fromkeys(s for s in stems if not _is_meaningless_stem(s))
+    )
+
+    if not meaningful_names:
+        if len(q) <= max_len:
+            return q or DEFAULT_TITLE
+        return q[: max_len - 3].rstrip() + "..."
+
+    if len(meaningful_names) == 1:
+        doc_part = meaningful_names[0]
+    else:
+        doc_part = f"{meaningful_names[0]} (+{len(meaningful_names) - 1})"
+
+    sep = " — "
+    if not q:
+        full = doc_part
+    else:
+        full = f"{doc_part}{sep}{q}"
+
+    if len(full) <= max_len:
+        return full
+
+    avail_for_q = max_len - len(doc_part) - len(sep)
+    if avail_for_q >= 14:
+        q_short = q[: avail_for_q - 3].rstrip() + "..."
+        return f"{doc_part}{sep}{q_short}"
+
+    doc_short = doc_part[: max(8, max_len - 3)].rstrip() + "..."
+    return doc_short
 
 
 app = FastAPI(title="Local RAG Engine")
@@ -696,7 +758,8 @@ async def query(q: Query):
         assistant_msg,
     ]
     if conv["title"] == DEFAULT_TITLE:
-        conv["title"] = make_title(q.question)
+        doc_names = [d.get("name", "") for d in conv_docs(conv["id"]) if d.get("name")]
+        conv["title"] = make_title(q.question, doc_names)
     conv["updated_at"] = time.time()
     save_state()
 
