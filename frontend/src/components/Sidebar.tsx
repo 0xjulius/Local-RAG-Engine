@@ -65,6 +65,12 @@ export function Sidebar({
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
+  const activeLlm = health?.llm || "";
+  const statusLabel = health
+    ? health.embeddings
+      ? `${activeLlm} / ${health.embeddings}`
+      : activeLlm || "Yhdistetty"
+    : "Ei yhteyttä";
 
   useEffect(() => {
     if (searchOpen && !collapsed) {
@@ -384,7 +390,7 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={onRefreshHealth}
-                title="Päivitä tila"
+                title="Päivitä tila ja mallit"
                 className="mt-1 flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-300"
               >
                 <span
@@ -395,9 +401,7 @@ export function Sidebar({
                       : "bg-zinc-700"
                   )}
                 />
-                <span className="truncate">
-                  {health ? `${health.llm} / ${health.embeddings}` : "Ei yhteyttä"}
-                </span>
+                <span className="truncate">{statusLabel}</span>
               </button>
             </div>
           </motion.aside>

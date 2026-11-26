@@ -28,12 +28,68 @@ const WELCOME_MESSAGE: Message = {
 };
 const SUMMARY_PROMPT = "Tee yhteenveto ladatuista dokumenteista";
 const OVERRIDE_KEY = "rag.conv-overrides";
+const ACTIVE_CONV_KEY = "rag.active-conv-id";
+const SELECTED_MODEL_KEY = "rag.selected-model";
+const CONV_QUERY_PARAM = "c";
 
 const loadOverrides = (): Record<string, Override> => {
   try {
     return JSON.parse(localStorage.getItem(OVERRIDE_KEY) || "{}");
   } catch {
     return {};
+  }
+};
+
+const loadSavedModel = (): string => {
+  try {
+    return localStorage.getItem(SELECTED_MODEL_KEY) || "";
+  } catch {
+    return "";
+  }
+};
+
+const saveModelToStorage = (model: string) => {
+  try {
+    if (model) {
+      localStorage.setItem(SELECTED_MODEL_KEY, model);
+    } else {
+      localStorage.removeItem(SELECTED_MODEL_KEY);
+    }
+  } catch {
+    /* storage unavailable */
+  }
+};
+
+const readPersistedConvId = (): string | null => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = params.get(CONV_QUERY_PARAM)?.trim();
+    if (fromUrl) return fromUrl;
+  } catch {
+    /* ignore url errors */
+  }
+  try {
+    const fromStorage = localStorage.getItem(ACTIVE_CONV_KEY)?.trim();
+    if (fromStorage) return fromStorage;
+  } catch {
+    /* storage unavailable */
+  }
+  return null;
+};
+
+const persistConvId = (id: string | null) => {
+  try {
+    const url = new URL(window.location.href);
+    if (id) {
+      url.searchParams.set(CONV_QUERY_PARAM, id);
+      localStorage.setItem(ACTIVE_CONV_KEY, id);
+    } else {
+      url.searchParams.delete(CONV_QUERY_PARAM);
+      localStorage.removeItem(ACTIVE_CONV_KEY);
+    }
+    window.history.replaceState({}, "", url.toString());
+  } catch {
+    /* ignore history/storage errors */
   }
 };
 
@@ -46,11 +102,15 @@ export default function App() {
   const [uploadingCount, setUploadingCount] = useState(0);
   const [health, setHealth] = useState<HealthStatus | null>(null);
 
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [selectedModel, setSelectedModel] = useState<string>(loadSavedModel);
+
   const [messages, setMessages] = useState<Message[]>([WELCOME_MESSAGE]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const activeConvRef = useRef<string | null>(null);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [overrides, setOverrides] = useState<Record<string, Override>>(loadOverrides);
+  const [overrides, setOverrides] =
+    useState<Record<string, Override>>(loadOverrides);
   const [inputQuery, setInputQuery] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
 
@@ -59,16 +119,55 @@ export default function App() {
   const [isLogDetailLoading, setIsLogDetailLoading] = useState(false);
   const [isLogsLoading, setIsLogsLoading] = useState(false);
 
-  const [renameTarget, setRenameTarget] = useState<ConversationSummary | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ConversationSummary | null>(
+    null,
+  );
   const [renameValue, setRenameValue] = useState("");
-  const [deleteConvTarget, setDeleteConvTarget] = useState<ConversationSummary | null>(null);
-  const [deleteDocTarget, setDeleteDocTarget] = useState<DocumentItem | null>(null);
+  const [deleteConvTarget, setDeleteConvTarget] =
+    useState<ConversationSummary | null>(null);
+  const [deleteDocTarget, setDeleteDocTarget] = useState<DocumentItem | null>(
+    null,
+  );
+
+  const setCurrentConversation = (id: string | null) => {
+    activeConvRef.current = id;
+    setActiveConvId(id);
+    persistConvId(id);
+  };
+
+  const handleSelectModel = (model: string) => {
+    setSelectedModel(model);
+    saveModelToStorage(model);
+  };
+
+  const fetchModels = async () => {
+    try {
+      const res = await fetch("/api/models");
+      if (!res.ok) return;
+      const data: { default_model?: string; models?: string[] } =
+        await res.json();
+      const list = Array.isArray(data.models) ? data.models : [];
+      setAvailableModels(list);
+
+      setSelectedModel((prev) => {
+        if (prev && list.includes(prev)) return prev;
+        const fallback = data.default_model || list[0] || "";
+        saveModelToStorage(fallback);
+        return fallback;
+      });
+    } catch (e) {
+      console.error("Failed to fetch models:", e);
+    }
+  };
 
   const fetchDocuments = async (cid: string | null = activeConvRef.current) => {
     if (!cid) return;
     try {
-      const res = await fetch(`/api/conversations/${encodeURIComponent(cid)}/documents`);
-      if (res.ok && activeConvRef.current === cid) setDocuments(await res.json());
+      const res = await fetch(
+        `/api/conversations/${encodeURIComponent(cid)}/documents`,
+      );
+      if (res.ok && activeConvRef.current === cid)
+        setDocuments(await res.json());
     } catch (e) {
       console.error("Failed to fetch documents:", e);
     }
@@ -88,8 +187,7 @@ export default function App() {
     const res = await fetch("/api/conversations", { method: "POST" });
     if (!res.ok) throw new Error("Keskustelun luonti epäonnistui");
     const conv: ConversationSummary = await res.json();
-    activeConvRef.current = conv.id;
-    setActiveConvId(conv.id);
+    setCurrentConversation(conv.id);
     fetchConversations();
     return conv.id;
   };
@@ -97,12 +195,20 @@ export default function App() {
   const selectConversation = async (id: string): Promise<boolean> => {
     try {
       const res = await fetch(`/api/conversations/${encodeURIComponent(id)}`);
-      if (!res.ok) return false;
-      const conv: { messages: Message[]; documents: DocumentItem[] } = await res.json();
-      activeConvRef.current = id;
-      setActiveConvId(id);
-      setMessages([WELCOME_MESSAGE, ...conv.messages]);
-      setDocuments(conv.documents);
+      if (!res.ok) {
+        if (res.status === 404 && activeConvRef.current === id) {
+          setCurrentConversation(null);
+        }
+        return false;
+      }
+      const conv: { messages: Message[]; documents: DocumentItem[] } =
+        await res.json();
+      setCurrentConversation(id);
+      setMessages([
+        WELCOME_MESSAGE,
+        ...(conv.messages || []).map((m) => ({ ...m, isStreaming: false })),
+      ]);
+      setDocuments(conv.documents || []);
       setView("chat");
       setSidebarOpen(false);
       return true;
@@ -113,8 +219,7 @@ export default function App() {
   };
 
   const startNewConversation = () => {
-    activeConvRef.current = null;
-    setActiveConvId(null);
+    setCurrentConversation(null);
     setMessages([WELCOME_MESSAGE]);
     setDocuments([]);
     setView("chat");
@@ -156,7 +261,7 @@ export default function App() {
       conversations
         .map((c) => ({ ...c, ...overrides[c.id] }))
         .sort((a, b) => b.updated_at - a.updated_at),
-    [conversations, overrides]
+    [conversations, overrides],
   );
   const pinned = convs.filter((c) => c.pinned);
   const grouped = useMemo(() => {
@@ -185,9 +290,12 @@ export default function App() {
     setDeleteConvTarget(null);
     if (!target) return;
     try {
-      const res = await fetch(`/api/conversations/${encodeURIComponent(target.id)}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(
+        `/api/conversations/${encodeURIComponent(target.id)}`,
+        {
+          method: "DELETE",
+        },
+      );
       if (!res.ok) throw new Error();
       if (activeConvRef.current === target.id) startNewConversation();
       const { [target.id]: _, ...rest } = overrides;
@@ -223,6 +331,11 @@ export default function App() {
     }
   };
 
+  const handleRefreshHealth = () => {
+    void fetchHealth();
+    void fetchModels();
+  };
+
   const fetchLogs = async () => {
     setIsLogsLoading(true);
     try {
@@ -238,7 +351,9 @@ export default function App() {
   const openLog = async (id: string) => {
     setIsLogDetailLoading(true);
     try {
-      const res = await fetch(`/api/admin/search-logs/${encodeURIComponent(id)}`);
+      const res = await fetch(
+        `/api/admin/search-logs/${encodeURIComponent(id)}`,
+      );
       if (res.ok) setSelectedLog(await res.json());
     } catch (e) {
       console.error("Failed to fetch log detail:", e);
@@ -248,7 +363,10 @@ export default function App() {
   };
 
   const openLogConversation = async (log: SearchLog) => {
-    if (log.conversation_id && (await selectConversation(log.conversation_id))) {
+    if (
+      log.conversation_id &&
+      (await selectConversation(log.conversation_id))
+    ) {
       setSelectedLog(null);
     } else {
       toast.error("Keskustelua ei löydy enää, se on voitu poistaa.");
@@ -257,7 +375,14 @@ export default function App() {
 
   useEffect(() => {
     fetchHealth();
+    fetchModels();
     fetchConversations();
+    const savedId = readPersistedConvId();
+    if (savedId) {
+      void selectConversation(savedId).then((ok) => {
+        if (!ok) persistConvId(null);
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -273,7 +398,8 @@ export default function App() {
 
   const uploadFiles = async (files: File[]) => {
     const pdfs = files.filter((f) => f.name.toLowerCase().endsWith(".pdf"));
-    if (pdfs.length !== files.length) toast.error("Vain PDF-tiedostot ovat sallittuja.");
+    if (pdfs.length !== files.length)
+      toast.error("Vain PDF-tiedostot ovat sallittuja.");
     if (!pdfs.length) return;
 
     setUploadingCount((n) => n + pdfs.length);
@@ -289,10 +415,13 @@ export default function App() {
       const formData = new FormData();
       formData.append("file", file);
       try {
-        const res = await fetch(`/api/conversations/${encodeURIComponent(cid)}/documents`, {
-          method: "POST",
-          body: formData,
-        });
+        const res = await fetch(
+          `/api/conversations/${encodeURIComponent(cid)}/documents`,
+          {
+            method: "POST",
+            body: formData,
+          },
+        );
         if (res.ok) {
           await Promise.all([fetchDocuments(cid), fetchConversations()]);
         } else {
@@ -322,7 +451,9 @@ export default function App() {
     const userMsgId = Date.now().toString();
     const assistantMsgId = (Date.now() + 1).toString();
     const patch = (fn: (m: Message) => Message) =>
-      setMessages((prev) => prev.map((m) => (m.id === assistantMsgId ? fn(m) : m)));
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantMsgId ? fn(m) : m)),
+      );
 
     setMessages((prev) => [
       ...prev,
@@ -343,9 +474,14 @@ export default function App() {
       const response = await fetch("/api/query", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: textToSend, conversation_id: cid }),
+        body: JSON.stringify({
+          question: textToSend,
+          conversation_id: cid,
+          ...(selectedModel ? { model: selectedModel } : {}),
+        }),
       });
-      if (!response.ok || !response.body) throw new Error("Palvelinvirhe pyyntöä käsiteltäessä.");
+      if (!response.ok || !response.body)
+        throw new Error("Palvelinvirhe pyyntöä käsiteltäessä.");
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -366,10 +502,15 @@ export default function App() {
           const eventType = eventMatch[1].trim();
           try {
             const data = JSON.parse(dataMatch[1].trim());
-            if (eventType === "sources") patch((m) => ({ ...m, sources: data }));
+            if (eventType === "sources")
+              patch((m) => ({ ...m, sources: data }));
             else if (eventType === "followups")
-              patch((m) => ({ ...m, followups: Array.isArray(data) ? data : [] }));
-            else if (eventType === "token") patch((m) => ({ ...m, text: m.text + data }));
+              patch((m) => ({
+                ...m,
+                followups: Array.isArray(data) ? data : [],
+              }));
+            else if (eventType === "token")
+              patch((m) => ({ ...m, text: m.text + data }));
             else if (eventType === "done")
               patch((m) => ({
                 ...m,
@@ -400,8 +541,19 @@ export default function App() {
     }
   };
 
+  const sidebarHealth = useMemo(() => {
+    const activeName = selectedModel || health?.llm || "";
+    if (!health && !activeName) return null;
+    return {
+      ...(health || {}),
+      ...(activeName ? { llm: activeName } : {}),
+    } as HealthStatus;
+  }, [health, selectedModel]);
+
   const readyDocs = documents.filter((d) => d.status === "ready");
-  const isSuggesting = readyDocs.some((d) => d.suggestions_status === "pending");
+  const isSuggesting = readyDocs.some(
+    (d) => d.suggestions_status === "pending",
+  );
   const generatedPrompts: string[] = [];
   for (let i = 0; i < 3; i++) {
     for (const d of readyDocs) {
@@ -412,7 +564,9 @@ export default function App() {
   }
   const visibleMessages = messages.filter((m) => m.id !== WELCOME_ID);
   const activeTitle = convs.find((c) => c.id === activeConvId)?.title;
-  const suggestionList = readyDocs.length ? [...generatedPrompts, SUMMARY_PROMPT] : [];
+  const suggestionList = readyDocs.length
+    ? [...generatedPrompts, SUMMARY_PROMPT]
+    : [];
 
   return (
     <div
@@ -444,7 +598,7 @@ export default function App() {
         convsCount={convs.length}
         activeConvId={activeConvId}
         isGenerating={isGenerating}
-        health={health}
+        health={sidebarHealth}
         onNewConversation={startNewConversation}
         onSelectConversation={selectConversation}
         onPatchConversation={patchConversation}
@@ -453,7 +607,7 @@ export default function App() {
           setRenameTarget(conv);
         }}
         onRequestDelete={setDeleteConvTarget}
-        onRefreshHealth={fetchHealth}
+        onRefreshHealth={handleRefreshHealth}
       />
 
       <main className="relative flex min-w-0 flex-1 flex-col bg-[#050507]">
@@ -500,6 +654,9 @@ export default function App() {
               uploadingCount={uploadingCount}
               inputQuery={inputQuery}
               isGenerating={isGenerating}
+              models={availableModels}
+              selectedModel={selectedModel}
+              onSelectModel={handleSelectModel}
               onChangeQuery={setInputQuery}
               onSendQuery={() => handleSendQuery()}
               onUploadFiles={uploadFiles}

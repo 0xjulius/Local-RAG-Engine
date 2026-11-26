@@ -11,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
+import httpx
 import qdrant_client
 from fastapi import BackgroundTasks, FastAPI, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
@@ -41,14 +42,30 @@ STRIP_THINK = os.getenv("STRIP_THINK", "true").lower() == "true"
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/data/uploads"))
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-Settings.llm = OpenAILike(
-    model=LLM_MODEL,
-    api_base=LLM_BASE_URL,
-    api_key=LLM_API_KEY,
-    is_chat_model=True,
-    temperature=TEMPERATURE,
-    timeout=300,
+EMBED_HINTS = (
+    "embed",
+    "bge-",
+    "e5-",
+    "nomic-embed",
+    "gte-",
+    "minilm",
+    "snowflake-arctic-embed",
+    "mxbai-embed",
 )
+
+
+def build_llm(model_name: str | None = None, temperature: float | None = None, timeout: int = 300) -> OpenAILike:
+    return OpenAILike(
+        model=(model_name or LLM_MODEL).strip() or LLM_MODEL,
+        api_base=LLM_BASE_URL,
+        api_key=LLM_API_KEY,
+        is_chat_model=True,
+        temperature=TEMPERATURE if temperature is None else temperature,
+        timeout=timeout,
+    )
+
+
+Settings.llm = build_llm(LLM_MODEL, temperature=TEMPERATURE, timeout=300)
 Settings.embed_model = OpenAILikeEmbedding(
     model_name=EMBED_MODEL,
     api_base=LLM_BASE_URL,
@@ -211,6 +228,7 @@ def generate_followups(
     context_text: str,
     prior_questions: list[str] | None = None,
     n: int = 3,
+    model_name: str | None = None,
 ) -> list[str]:
     """Generate concise follow-up questions after an answer, always in Finnish."""
     q_clean = (question or "").strip()
@@ -250,11 +268,8 @@ def generate_followups(
         f"LÄHDEKATKELMAT:\n{context_text[:1200]}"
     )
     try:
-        followup_llm = OpenAILike(
-            model=LLM_MODEL,
-            api_base=LLM_BASE_URL,
-            api_key=LLM_API_KEY,
-            is_chat_model=True,
+        followup_llm = build_llm(
+            model_name=model_name,
             temperature=max(TEMPERATURE, 0.45),
             timeout=120,
         )
@@ -410,10 +425,50 @@ async def delete_document(doc_id: str):
     return {"status": "deleted", "doc_id": doc_id}
 
 
+# ---------------------------------------------------------------- models
+@app.get("/api/models")
+async def list_models():
+    base_url = LLM_BASE_URL.rstrip("/")
+    headers = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
+    models: list[str] = []
+    source = "fallback"
+
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as http_client:
+            resp = await http_client.get(f"{base_url}/models", headers=headers)
+            if resp.status_code == 200:
+                payload = resp.json()
+                raw_items = payload.get("data", []) if isinstance(payload, dict) else []
+                for item in raw_items:
+                    mid = item.get("id") if isinstance(item, dict) else None
+                    if isinstance(mid, str):
+                        cleaned = mid.strip()
+                        if (
+                            cleaned
+                            and cleaned != EMBED_MODEL
+                            and not any(h in cleaned.lower() for h in EMBED_HINTS)
+                            and cleaned not in models
+                        ):
+                            models.append(cleaned)
+                source = "upstream"
+    except Exception as e:
+        print(f"Failed to fetch upstream models: {e}", flush=True)
+
+    if LLM_MODEL and LLM_MODEL not in models:
+        models.insert(0, LLM_MODEL)
+
+    return {
+        "default_model": LLM_MODEL,
+        "models": models,
+        "source": source,
+    }
+
+
 # ---------------------------------------------------------------- query
 class Query(BaseModel):
     question: str
     conversation_id: str
+    model: str | None = None
 
 
 class ThinkStripper:
@@ -465,6 +520,8 @@ def sse(event: str, data) -> str:
 async def query(q: Query):
     t0 = time.time()
     conv = get_conv(q.conversation_id)
+    active_model = (q.model or "").strip() or LLM_MODEL
+    llm_client = build_llm(model_name=active_model, temperature=TEMPERATURE, timeout=300)
 
     # Only search the documents that belong to this conversation.
     nodes = []
@@ -497,6 +554,7 @@ async def query(q: Query):
         "conversation_id": conv["id"],
         "ts": time.time(),
         "question": q.question,
+        "model": active_model,
         "retrieved": len(nodes),
         "scores": [s["score"] for s in sources],
         "retrieval_ms": retrieval_ms,
@@ -525,6 +583,7 @@ async def query(q: Query):
         "id": uuid.uuid4().hex[:12],
         "sender": "assistant",
         "text": "",
+        "model": active_model,
         "sources": sources,
         "followups": [],
         "retrieval_ms": retrieval_ms,
@@ -573,7 +632,7 @@ async def query(q: Query):
         yield sse("sources", sources)
         stripper = ThinkStripper() if STRIP_THINK else None
         try:
-            async for chunk in await Settings.llm.astream_chat(messages):
+            async for chunk in await llm_client.astream_chat(messages):
                 text = chunk.delta or ""
                 if stripper:
                     text = stripper.feed(text)
@@ -593,6 +652,7 @@ async def query(q: Query):
                 context,
                 prior_questions,
                 3,
+                active_model,
             )
             if followups:
                 assistant_msg["followups"] = followups
