@@ -62,6 +62,11 @@ export interface ConversationSummary {
   doc_count: number;
   doc_names: string[];
   pinned?: boolean;
+  archived?: boolean;
 }
 
-export type Override = { title?: string; pinned?: boolean };
+export type Override = {
+  title?: string;
+  pinned?: boolean;
+  archived?: boolean;
+};

@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   Activity,
+  Archive,
+  ArchiveRestore,
   ChevronUp,
   LogOut,
   MessageSquare,
@@ -28,6 +30,10 @@ interface SidebarProps {
   onChangeView: (view: "chat" | "admin") => void;
   pinned: ConversationSummary[];
   grouped: { label: string; items: ConversationSummary[] }[];
+  archived?: ConversationSummary[];
+  showArchived?: boolean;
+  onToggleShowArchived?: () => void;
+  onToggleArchive?: (conv: ConversationSummary) => void;
   convsCount: number;
   activeConvId: string | null;
   isGenerating: boolean;
@@ -63,6 +69,10 @@ export function Sidebar({
   onChangeView,
   pinned,
   grouped,
+  archived = [],
+  showArchived = false,
+  onToggleShowArchived,
+  onToggleArchive,
   convsCount,
   activeConvId,
   isGenerating,
@@ -115,8 +125,11 @@ export function Sidebar({
   const filteredGrouped = grouped
     .map((g) => ({ ...g, items: g.items.filter(matchesSearch) }))
     .filter((g) => g.items.length > 0);
+  const filteredArchived = archived.filter(matchesSearch);
   const filteredTotal =
-    filteredPinned.length + filteredGrouped.reduce((acc, g) => acc + g.items.length, 0);
+    filteredPinned.length +
+    filteredGrouped.reduce((acc, g) => acc + g.items.length, 0) +
+    (showArchived ? filteredArchived.length : 0);
 
   const handleSearchButtonClick = () => {
     if (searchOpen) {
@@ -152,7 +165,7 @@ export function Sidebar({
         >
           {c.title}
         </button>
-        {c.pinned && (
+        {c.pinned && !c.archived && (
           <Pin className="mr-2 h-3 w-3 shrink-0 text-zinc-400 group-hover:hidden group-has-[[data-state=open]]:hidden" />
         )}
         <Menu.Root>
@@ -169,22 +182,24 @@ export function Sidebar({
             <Menu.Content
               align="start"
               sideOffset={6}
-              className="z-50 w-44 rounded-xl border border-white/[0.15] bg-[#0e1016] p-1 text-zinc-100 shadow-[0_18px_48px_-10px_rgba(0,0,0,0.95)]"
+              className="z-50 w-48 rounded-xl border border-white/[0.15] bg-[#0e1016] p-1 text-zinc-100 shadow-[0_18px_48px_-10px_rgba(0,0,0,0.95)]"
             >
-              <Menu.Item
-                className={cx(
-                  menuItem,
-                  "text-zinc-200 data-[highlighted]:bg-white/[0.08] data-[highlighted]:text-white"
-                )}
-                onSelect={() => onPatchConversation(c.id, { pinned: !c.pinned })}
-              >
-                {c.pinned ? (
-                  <PinOff className="h-3.5 w-3.5 text-zinc-300" />
-                ) : (
-                  <Pin className="h-3.5 w-3.5 text-zinc-300" />
-                )}
-                {c.pinned ? "Poista kiinnitys" : "Kiinnitä"}
-              </Menu.Item>
+              {!c.archived && (
+                <Menu.Item
+                  className={cx(
+                    menuItem,
+                    "text-zinc-200 data-[highlighted]:bg-white/[0.08] data-[highlighted]:text-white"
+                  )}
+                  onSelect={() => onPatchConversation(c.id, { pinned: !c.pinned })}
+                >
+                  {c.pinned ? (
+                    <PinOff className="h-3.5 w-3.5 text-zinc-300" />
+                  ) : (
+                    <Pin className="h-3.5 w-3.5 text-zinc-300" />
+                  )}
+                  {c.pinned ? "Poista kiinnitys" : "Kiinnitä"}
+                </Menu.Item>
+              )}
               <Menu.Item
                 className={cx(
                   menuItem,
@@ -195,6 +210,27 @@ export function Sidebar({
                 <Pencil className="h-3.5 w-3.5 text-zinc-300" />
                 Nimeä uudelleen
               </Menu.Item>
+              {onToggleArchive && (
+                <Menu.Item
+                  className={cx(
+                    menuItem,
+                    "text-zinc-200 data-[highlighted]:bg-white/[0.08] data-[highlighted]:text-white"
+                  )}
+                  onSelect={() => onToggleArchive(c)}
+                >
+                  {c.archived ? (
+                    <>
+                      <ArchiveRestore className="h-3.5 w-3.5 text-zinc-300" />
+                      Palauta arkistosta
+                    </>
+                  ) : (
+                    <>
+                      <Archive className="h-3.5 w-3.5 text-zinc-300" />
+                      Arkistoi
+                    </>
+                  )}
+                </Menu.Item>
+              )}
               <Menu.Separator className="my-1 h-px bg-white/[0.1]" />
               <Menu.Item
                 className={cx(
@@ -341,47 +377,75 @@ export function Sidebar({
             </div>
 
             <nav className="relative mt-1 flex-1 overflow-y-auto px-3 pb-3 [scrollbar-color:rgba(255,255,255,0.16)_transparent] [scrollbar-width:thin]">
-              {convsCount === 0 && (
-                <motion.p
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.25, ease: EASE_OUT }}
-                  className="px-2.5 pt-6 text-[13px] leading-5 text-zinc-500"
-                >
-                  Keskustelut näkyvät tässä, kun lähetät ensimmäisen kysymyksesi.
-                </motion.p>
+              {showArchived ? (
+                <>
+                  <div className="flex items-center justify-between px-2.5 pb-1.5 pt-4">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Arkistoidut ({filteredArchived.length})
+                    </p>
+                    {onToggleShowArchived && (
+                      <button
+                        type="button"
+                        onClick={onToggleShowArchived}
+                        className="text-[11px] font-medium text-zinc-400 transition-colors hover:text-white"
+                      >
+                        Takaisin
+                      </button>
+                    )}
+                  </div>
+                  {filteredArchived.length === 0 ? (
+                    <p className="px-2.5 pt-4 text-[13px] leading-5 text-zinc-500">
+                      Ei arkistoituja keskusteluja.
+                    </p>
+                  ) : (
+                    <div className="space-y-0.5">{filteredArchived.map(renderConv)}</div>
+                  )}
+                </>
+              ) : (
+                <>
+                  {convsCount === 0 && (
+                    <motion.p
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: 0.25, ease: EASE_OUT }}
+                      className="px-2.5 pt-6 text-[13px] leading-5 text-zinc-500"
+                    >
+                      Keskustelut näkyvät tässä, kun lähetät ensimmäisen kysymyksesi.
+                    </motion.p>
+                  )}
+                  {convsCount > 0 && filteredTotal === 0 && (
+                    <motion.p
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: 0.25, ease: EASE_OUT }}
+                      className="px-2.5 pt-6 text-[13px] leading-5 text-zinc-500"
+                    >
+                      Hakusanalla ei löytynyt keskusteluja.
+                    </motion.p>
+                  )}
+                  {filteredPinned.length > 0 && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.24, ease: EASE_OUT }}
+                    >
+                      <p className={sectionLabel}>Kiinnitetyt</p>
+                      <div className="space-y-0.5">{filteredPinned.map(renderConv)}</div>
+                    </motion.div>
+                  )}
+                  {filteredGrouped.map((g, gIdx) => (
+                    <motion.div
+                      key={g.label}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.24, delay: gIdx * 0.04, ease: EASE_OUT }}
+                    >
+                      <p className={sectionLabel}>{g.label}</p>
+                      <div className="space-y-0.5">{g.items.map(renderConv)}</div>
+                    </motion.div>
+                  ))}
+                </>
               )}
-              {convsCount > 0 && filteredTotal === 0 && (
-                <motion.p
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.25, ease: EASE_OUT }}
-                  className="px-2.5 pt-6 text-[13px] leading-5 text-zinc-500"
-                >
-                  Hakusanalla ei löytynyt keskusteluja.
-                </motion.p>
-              )}
-              {filteredPinned.length > 0 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.24, ease: EASE_OUT }}
-                >
-                  <p className={sectionLabel}>Kiinnitetyt</p>
-                  <div className="space-y-0.5">{filteredPinned.map(renderConv)}</div>
-                </motion.div>
-              )}
-              {filteredGrouped.map((g, gIdx) => (
-                <motion.div
-                  key={g.label}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.24, delay: gIdx * 0.04, ease: EASE_OUT }}
-                >
-                  <p className={sectionLabel}>{g.label}</p>
-                  <div className="space-y-0.5">{g.items.map(renderConv)}</div>
-                </motion.div>
-              ))}
             </nav>
 
             <div className="relative border-t border-white/[0.11] bg-[#050507] p-3">
@@ -450,12 +514,34 @@ export function Sidebar({
                       <div className="px-2.5 py-1.5 text-xs text-zinc-400">
                         Kirjautuneena: <span className="font-medium text-zinc-200">{displayName}</span>
                       </div>
+                      {onToggleShowArchived && (
+                        <Menu.Item
+                          className={cx(
+                            menuItem,
+                            "text-zinc-200 data-[highlighted]:bg-white/[0.08] data-[highlighted]:text-white"
+                          )}
+                          onSelect={() => {
+                            onToggleShowArchived();
+                          }}
+                        >
+                          {showArchived ? (
+                            <>
+                              <ArchiveRestore className="h-3.5 w-3.5 text-zinc-300" />
+                              Piilota arkistoidut
+                            </>
+                          ) : (
+                            <>
+                              <Archive className="h-3.5 w-3.5 text-zinc-300" />
+                              Arkistoidut ({archived.length})
+                            </>
+                          )}
+                        </Menu.Item>
+                      )}
                       <Menu.Separator className="my-1 h-px bg-white/[0.1]" />
                       <Menu.Item
-                        disabled={!onLogout}
                         className={cx(
                           menuItem,
-                          "text-rose-300 data-[highlighted]:bg-rose-500/20 data-[highlighted]:text-rose-200 data-[disabled]:opacity-40"
+                          "text-rose-300 data-[highlighted]:bg-rose-500/20 data-[highlighted]:text-rose-200"
                         )}
                         onSelect={() => {
                           onClose();

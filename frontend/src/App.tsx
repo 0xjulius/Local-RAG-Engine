@@ -221,6 +221,7 @@ export default function App() {
   const [view, setView] = useState<"chat" | "admin">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
 
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -277,6 +278,17 @@ export default function App() {
     clearWelcomeEntered();
     startNewConversation();
     setEntered(false);
+  };
+
+  const handleToggleArchiveConversation = (conv: ConversationSummary) => {
+    const nextArchived = !conv.archived;
+    void patchConversation(conv.id, { archived: nextArchived });
+    if (nextArchived && activeConvRef.current === conv.id) {
+      startNewConversation();
+    }
+    toast.success(
+      nextArchived ? "Keskustelu arkistoitu" : "Keskustelu palautettu",
+    );
   };
 
   const fetchModels = async () => {
@@ -427,10 +439,18 @@ export default function App() {
         .sort((a, b) => b.updated_at - a.updated_at),
     [conversations, overrides],
   );
-  const pinned = convs.filter((c) => c.pinned);
+  const activeConvs = useMemo(
+    () => convs.filter((c) => !c.archived),
+    [convs],
+  );
+  const archivedConvs = useMemo(
+    () => convs.filter((c) => Boolean(c.archived)),
+    [convs],
+  );
+  const pinned = activeConvs.filter((c) => c.pinned);
   const grouped = useMemo(() => {
     const out: { label: string; items: ConversationSummary[] }[] = [];
-    convs
+    activeConvs
       .filter((c) => !c.pinned)
       .forEach((c) => {
         const label = groupLabel(c.updated_at);
@@ -438,7 +458,7 @@ export default function App() {
         g ? g.items.push(c) : out.push({ label, items: [c] });
       });
     return out;
-  }, [convs]);
+  }, [activeConvs]);
 
   const confirmRename = () => {
     const title = renameValue.trim();
@@ -561,7 +581,6 @@ export default function App() {
     if (entered && view === "admin") fetchLogs();
   }, [entered, view]);
 
-  // Kaikki hookit on kutsuttava ennen mahdollista aikaista returnia
   const sidebarHealth = useMemo(() => {
     const activeName = selectedModel || health?.llm || "";
     if (!health && !activeName) return null;
@@ -770,7 +789,11 @@ export default function App() {
         onChangeView={setView}
         pinned={pinned}
         grouped={grouped}
-        convsCount={convs.length}
+        archived={archivedConvs}
+        showArchived={showArchived}
+        onToggleShowArchived={() => setShowArchived((prev) => !prev)}
+        onToggleArchive={handleToggleArchiveConversation}
+        convsCount={activeConvs.length}
         activeConvId={activeConvId}
         isGenerating={isGenerating || isSwitchingModel}
         health={sidebarHealth}
