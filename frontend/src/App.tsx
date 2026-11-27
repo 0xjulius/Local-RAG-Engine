@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, type FormEvent } from "react";
 import { Toaster, toast } from "sonner";
 import "@fontsource-variable/inter";
 import "@fontsource/instrument-serif";
 import "@fontsource-variable/jetbrains-mono";
-import { PanelLeft, PanelLeftOpen } from "lucide-react";
+import { ArrowRight, Lock, PanelLeft, PanelLeftOpen, Sparkles } from "lucide-react";
 import type {
   ConversationSummary,
   DocumentItem,
@@ -30,6 +30,8 @@ const SUMMARY_PROMPT = "Tee yhteenveto ladatuista dokumenteista";
 const OVERRIDE_KEY = "rag.conv-overrides";
 const ACTIVE_CONV_KEY = "rag.active-conv-id";
 const SELECTED_MODEL_KEY = "rag.selected-model";
+const WELCOME_ENTERED_KEY = "rag.welcome-entered";
+const ACCESS_CODE = (import.meta.env.VITE_ACCESS_CODE || "").trim();
 const CONV_QUERY_PARAM = "c";
 
 const loadOverrides = (): Record<string, Override> => {
@@ -93,7 +95,129 @@ const persistConvId = (id: string | null) => {
   }
 };
 
+const readWelcomeEntered = (): boolean => {
+  try {
+    return sessionStorage.getItem(WELCOME_ENTERED_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
+const persistWelcomeEntered = () => {
+  try {
+    sessionStorage.setItem(WELCOME_ENTERED_KEY, "1");
+  } catch {
+    /* storage unavailable */
+  }
+};
+
+const clearWelcomeEntered = () => {
+  try {
+    sessionStorage.removeItem(WELCOME_ENTERED_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+};
+
+interface WelcomeScreenProps {
+  accessCode: string;
+  onEnter: () => void;
+}
+
+function WelcomeScreen({ accessCode, onEnter }: WelcomeScreenProps) {
+  const [codeInput, setCodeInput] = useState("");
+  const [error, setError] = useState("");
+  const requiresCode = accessCode.length > 0;
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!requiresCode) {
+      setError("");
+      onEnter();
+      return;
+    }
+    if (codeInput.trim() === accessCode) {
+      setError("");
+      onEnter();
+    } else {
+      setError("Virheellinen salasana.");
+    }
+  };
+
+  return (
+    <div
+      className="relative flex min-h-screen w-full items-center justify-center overflow-x-hidden bg-[#050507] px-4 py-8 text-zinc-100 antialiased selection:bg-white/20 selection:text-white"
+      style={{ fontFamily: "'Inter Variable', Inter, system-ui, sans-serif" }}
+    >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_60%_45%_at_50%_15%,rgba(255,255,255,0.06),transparent_75%)]"
+      />
+
+      <div className="relative w-full max-w-md rounded-2xl border border-white/[0.09] bg-[#090b10]/95 p-7 shadow-2xl">
+        <div className="mb-6 flex items-center gap-2.5 text-xs font-medium tracking-wide text-zinc-400">
+          <span className="grid h-8 w-8 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.04] text-zinc-200">
+            <Sparkles className="h-4 w-4" />
+          </span>
+          <span>Dokumenttiavustin</span>
+        </div>
+
+        <h1
+          className="text-3xl tracking-tight text-white"
+          style={{ fontFamily: "'Instrument Serif', Georgia, serif" }}
+        >
+          Tervetuloa työtilaan
+        </h1>
+        <p className="mt-2 text-[13px] leading-relaxed text-zinc-400">
+          Lataa PDF-dokumentteja, etsi tietoa ja keskustele aineistosta lähteisiin pohjautuvilla vastauksilla.
+        </p>
+
+        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+          {requiresCode && (
+            <div>
+              <label
+                htmlFor="workspace-code"
+                className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-zinc-300"
+              >
+                <Lock className="h-3.5 w-3.5 text-zinc-400" />
+                <span>Salasana</span>
+              </label>
+              <input
+                id="workspace-code"
+                type="password"
+                autoFocus
+                value={codeInput}
+                onChange={(e) => {
+                  setCodeInput(e.target.value);
+                  if (error) setError("");
+                }}
+                placeholder="Syötä salasana"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#050507] px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 transition-colors focus:border-white/30 focus:outline-none"
+              />
+            </div>
+          )}
+
+          {error && (
+            <p className="rounded-lg border border-red-500/25 bg-red-950/30 px-3 py-2 text-xs text-red-300">
+              {error}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-200"
+          >
+            <span>Aloita</span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
+  const [entered, setEntered] = useState<boolean>(readWelcomeEntered);
   const [view, setView] = useState<"chat" | "admin">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -130,10 +254,29 @@ export default function App() {
     null,
   );
 
+  const handleEnterWorkspace = () => {
+    persistWelcomeEntered();
+    setEntered(true);
+  };
+
   const setCurrentConversation = (id: string | null) => {
     activeConvRef.current = id;
     setActiveConvId(id);
     persistConvId(id);
+  };
+
+  const startNewConversation = () => {
+    setCurrentConversation(null);
+    setMessages([WELCOME_MESSAGE]);
+    setDocuments([]);
+    setView("chat");
+    setSidebarOpen(false);
+  };
+
+  const handleLogout = () => {
+    clearWelcomeEntered();
+    startNewConversation();
+    setEntered(false);
   };
 
   const fetchModels = async () => {
@@ -245,14 +388,6 @@ export default function App() {
       console.error("Failed to open conversation:", e);
       return false;
     }
-  };
-
-  const startNewConversation = () => {
-    setCurrentConversation(null);
-    setMessages([WELCOME_MESSAGE]);
-    setDocuments([]);
-    setView("chat");
-    setSidebarOpen(false);
   };
 
   const saveOverrides = (next: Record<string, Override>) => {
@@ -403,6 +538,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!entered) return;
     fetchHealth();
     fetchModels();
     fetchConversations();
@@ -412,18 +548,37 @@ export default function App() {
         if (!ok) persistConvId(null);
       });
     }
-  }, []);
+  }, [entered]);
 
   useEffect(() => {
-    if (!activeConvId) return;
+    if (!entered || !activeConvId) return;
     fetchDocuments(activeConvId);
     const interval = setInterval(() => fetchDocuments(activeConvId), 4000);
     return () => clearInterval(interval);
-  }, [activeConvId]);
+  }, [entered, activeConvId]);
 
   useEffect(() => {
-    if (view === "admin") fetchLogs();
-  }, [view]);
+    if (entered && view === "admin") fetchLogs();
+  }, [entered, view]);
+
+  // Kaikki hookit on kutsuttava ennen mahdollista aikaista returnia
+  const sidebarHealth = useMemo(() => {
+    const activeName = selectedModel || health?.llm || "";
+    if (!health && !activeName) return null;
+    return {
+      ...(health || {}),
+      ...(activeName ? { llm: activeName } : {}),
+    } as HealthStatus;
+  }, [health, selectedModel]);
+
+  if (!entered) {
+    return (
+      <WelcomeScreen
+        accessCode={ACCESS_CODE}
+        onEnter={handleEnterWorkspace}
+      />
+    );
+  }
 
   const uploadFiles = async (files: File[]) => {
     const pdfs = files.filter((f) => f.name.toLowerCase().endsWith(".pdf"));
@@ -570,15 +725,6 @@ export default function App() {
     }
   };
 
-  const sidebarHealth = useMemo(() => {
-    const activeName = selectedModel || health?.llm || "";
-    if (!health && !activeName) return null;
-    return {
-      ...(health || {}),
-      ...(activeName ? { llm: activeName } : {}),
-    } as HealthStatus;
-  }, [health, selectedModel]);
-
   const readyDocs = documents.filter((d) => d.status === "ready");
   const isSuggesting = readyDocs.some(
     (d) => d.suggestions_status === "pending",
@@ -628,6 +774,7 @@ export default function App() {
         activeConvId={activeConvId}
         isGenerating={isGenerating || isSwitchingModel}
         health={sidebarHealth}
+        onLogout={handleLogout}
         onNewConversation={startNewConversation}
         onSelectConversation={selectConversation}
         onPatchConversation={patchConversation}

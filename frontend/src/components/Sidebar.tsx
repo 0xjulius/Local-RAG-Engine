@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   Activity,
+  ChevronUp,
+  LogOut,
   MessageSquare,
   MoreHorizontal,
   PanelLeftClose,
@@ -30,6 +32,8 @@ interface SidebarProps {
   activeConvId: string | null;
   isGenerating: boolean;
   health: HealthStatus | null;
+  userName?: string;
+  onLogout?: () => void;
   onNewConversation: () => void;
   onSelectConversation: (id: string) => void;
   onPatchConversation: (id: string, patch: Override) => void;
@@ -39,6 +43,16 @@ interface SidebarProps {
 }
 
 const EASE_OUT: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
+function getInitials(name?: string): string {
+  const parts = (name || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!parts.length) return "K";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 export function Sidebar({
   open,
@@ -53,6 +67,8 @@ export function Sidebar({
   activeConvId,
   isGenerating,
   health,
+  userName = "Käyttäjä",
+  onLogout,
   onNewConversation,
   onSelectConversation,
   onPatchConversation,
@@ -71,6 +87,8 @@ export function Sidebar({
       ? `${activeLlm} / ${health.embeddings}`
       : activeLlm || "Yhdistetty"
     : "Ei yhteyttä";
+  const displayName = userName.trim() || "Käyttäjä";
+  const initials = getInitials(displayName);
 
   useEffect(() => {
     if (searchOpen && !collapsed) {
@@ -403,6 +421,54 @@ export function Sidebar({
                 />
                 <span className="truncate">{statusLabel}</span>
               </button>
+
+              <div className="mt-2 border-t border-white/[0.08] pt-2">
+                <Menu.Root>
+                  <Menu.Trigger asChild>
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      aria-label="Käyttäjävalikko"
+                      className="flex w-full items-center gap-2.5 rounded-xl border border-transparent px-2 py-1.5 text-left transition-colors hover:border-white/[0.1] hover:bg-white/[0.05] data-[state=open]:border-white/[0.18] data-[state=open]:bg-white/[0.07] disabled:opacity-60"
+                    >
+                      <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/[0.2] bg-white/[0.12] text-xs font-semibold text-white">
+                        {initials}
+                      </div>
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-200">
+                        {displayName}
+                      </span>
+                      <ChevronUp className="h-4 w-4 shrink-0 text-zinc-400" />
+                    </button>
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Content
+                      align="start"
+                      side="top"
+                      sideOffset={8}
+                      className="z-50 w-56 rounded-xl border border-white/[0.15] bg-[#0e1016] p-1 text-zinc-100 shadow-[0_18px_48px_-10px_rgba(0,0,0,0.95)]"
+                    >
+                      <div className="px-2.5 py-1.5 text-xs text-zinc-400">
+                        Kirjautuneena: <span className="font-medium text-zinc-200">{displayName}</span>
+                      </div>
+                      <Menu.Separator className="my-1 h-px bg-white/[0.1]" />
+                      <Menu.Item
+                        disabled={!onLogout}
+                        className={cx(
+                          menuItem,
+                          "text-rose-300 data-[highlighted]:bg-rose-500/20 data-[highlighted]:text-rose-200 data-[disabled]:opacity-40"
+                        )}
+                        onSelect={() => {
+                          onClose();
+                          onLogout?.();
+                        }}
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        Kirjaudu ulos
+                      </Menu.Item>
+                    </Menu.Content>
+                  </Menu.Portal>
+                </Menu.Root>
+              </div>
             </div>
           </motion.aside>
         )}
